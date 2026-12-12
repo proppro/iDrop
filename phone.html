@@ -5,8 +5,11 @@
 :root{font:16px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color-scheme:light dark;--bg:#f3f5fa;--text:#141924;--muted:#5b6576;--brand:#0566d6;--white:#fff;--line:#e1e5ed;--ring:#1b7eff24}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 body{margin:0;background:var(--bg);color:var(--text)}
-main{max-width:510px;margin:auto;padding:max(19px,env(safe-area-inset-top)) 22px max(30px,env(safe-area-inset-bottom))}
-nav,.row,.item{display:flex;align-items:center;gap:10px}
+main{width:min(100%,460px);min-height:100vh;min-height:100svh;margin:auto;padding:max(12px,env(safe-area-inset-top)) 26px max(30px,env(safe-area-inset-bottom));display:flex;flex-direction:column}
+::selection{background:#2684ff40}
+input{caret-color:var(--brand)}
+*{scrollbar-color:var(--muted) transparent}
+nav,.row{display:flex;align-items:center;gap:10px}
 nav{justify-content:space-between}strong{font-size:19px;letter-spacing:-.45px}
 button,summary,a{touch-action:manipulation;cursor:pointer;color:var(--brand)}
 button{background:none;padding:0;font:inherit;border:none;min-height:44px;font-weight:550}
@@ -15,36 +18,33 @@ button:disabled{opacity:.48;cursor:default}
 #connection{font-size:13px;color:var(--muted);display:flex;align-items:center;gap:6px}
 #connection:before{content:"";width:8px;height:8px;background:#e39414;border-radius:50%}
 #connection.on:before{background:#20ad61}
-header{text-align:center;padding:27px 0 23px}
+header{text-align:center;margin:auto 0;padding:24px 0 36px}
 .device{width:164px;height:164px;margin:auto;display:grid;place-content:center;position:relative}
 .device:before,.device:after,.halo{content:"";position:absolute;border-radius:50%;border:1px solid var(--ring);inset:0}.device:after{inset:18px}.halo{inset:36px;background:#3185ff0c}
-.device svg{filter:drop-shadow(0 9px 9px #2269c02d);z-index:1}
-h1{font-size:25px;line-height:1.32;font-weight:650;margin:15px 0 6px;overflow-wrap:anywhere}
+.device svg{filter:drop-shadow(0 8px 9px #0002);z-index:1}
+h1{font-size:26px;line-height:1.3;font-weight:650;letter-spacing:-.02em;overflow-wrap:anywhere;margin:18px 0 0}
+#switcher{display:inline-flex;vertical-align:middle;justify-content:center;align-items:center;gap:10px;max-width:100%;font:inherit;color:inherit}
+#switcher:disabled{opacity:1}
+#pc{min-width:0;overflow-wrap:anywhere}
+#switcher:not(:disabled):after{content:"";border:solid var(--brand);border-width:0 2px 2px 0;transform:rotate(45deg);width:8px;height:8px;margin-top:-5px;flex:none}
+#code{font-size:14px;letter-spacing:.03em;font-variant-numeric:tabular-nums}
 p{margin:5px 0;font-size:14px;color:var(--muted);overflow-wrap:anywhere}
-#status{min-height:22px;font-size:15px}
+#status{font-size:15px;text-align:center;margin:0 0 18px;overflow-wrap:anywhere}
+#status:empty{display:none}
+#filename{font-size:16px;font-weight:550;text-align:center;margin:0 0 4px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#meter{margin:0 0 16px}
 .primary,.alt{display:flex;align-items:center;justify-content:center;gap:9px;background:var(--brand);color:#fff;width:100%;border-radius:15px;min-height:54px;font-size:17px}
 .alt{background:var(--white);color:var(--brand);margin-top:11px}
 button:active{opacity:.74}
-#info{text-align:center;padding:14px 0 24px;font-size:13px}
 [hidden]{display:none!important}
-progress{display:block;width:100%;height:7px;accent-color:var(--brand);border:0;margin:18px 0 0;border-radius:9px;overflow:hidden}
+progress{display:block;width:100%;height:7px;accent-color:var(--brand);border:0;border-radius:9px;overflow:hidden}
 progress::-webkit-progress-bar{background:var(--line)} progress::-webkit-progress-value{background:var(--brand)}
-details{background:var(--white);border-radius:16px;padding:0 17px;margin-top:12px}
-summary{display:flex;align-items:center;justify-content:space-between;min-height:58px;font-weight:550;font-size:15px;color:var(--text);list-style:none}
-summary::-webkit-details-marker{display:none}summary:after{content:"";border:solid var(--muted);border-width:0 1.7px 1.7px 0;transform:rotate(-45deg);width:7px;height:7px}
-details[open] summary:after{transform:rotate(45deg)}
-.guide{border-top:1px solid var(--line);padding:12px 0 19px}
-ol{padding-left:23px;font-size:15px}li{margin-bottom:14px}li::marker{color:var(--brand);font-weight:650}
-input[readonly]{font:14px -apple-system,sans-serif;display:block;width:100%;border-radius:9px;background:var(--bg);border:0;color:var(--text);padding:12px}
-#list{max-height:172px;overflow:auto;margin-bottom:17px}
-.item{padding:11px 0;border-bottom:1px solid var(--line);font-size:14px}
-.item span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.item span:last-child{color:var(--muted);font-variant-numeric:tabular-nums}
-#forget{display:block;margin:15px auto;font-size:14px}
-#switcher{display:flex;margin:3px auto;align-items:center;gap:9px;font-size:14px;padding:0 10px;min-height:42px}
-#code{color:var(--muted);font-variant-numeric:tabular-nums}
-#switcher svg{width:15px;height:15px}
-dialog{color:var(--text);background:var(--bg);border:0;border-radius:22px;width:min(92%,410px);padding:16px 18px 20px;box-shadow:0 18px 45px #111b3130}
+#forget{display:block;margin:14px auto 0;font-size:14px;color:var(--muted)}
+#copy{display:block;margin:8px auto 0}
+#guide{text-align:center;padding-top:10px}
+summary{color:var(--brand);cursor:pointer;min-height:44px;line-height:44px;font-size:15px}
+#endpoint{font:14px system-ui;width:100%;border:0;border-radius:10px;padding:10px;color:var(--text);background:var(--white)}
+dialog{color:var(--text);background:var(--bg);border:0;border-radius:22px;width:min(92%,410px);padding:16px 18px 20px;box-shadow:0 18px 45px #0002}
 dialog::backdrop{background:#10162860}
 dialog .row{justify-content:space-between;margin-bottom:10px}
 #devices{background:var(--white);border-radius:14px;max-height:34vh;overflow:auto;margin-bottom:14px}
@@ -56,14 +56,13 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 .record button:last-child:not(:first-child){font-size:14px}
 .record .here{font-size:13px;color:var(--brand)}
 #scan-tip{padding:4px 2px 10px}
-#pair-note{font-size:14px;text-align:left;color:var(--muted);margin:10px 0 0}
 #devices-panel input[type=url]{width:100%;font:16px -apple-system,sans-serif;background:var(--white);border:0;padding:12px;border-radius:10px;color:var(--text)}
 #pair-entry{margin-top:10px}
 #pair-entry summary{min-height:44px;font-size:14px}
 #pair-entry button{width:100%}
-@media(max-height:730px){header{padding:5px 0 13px}.device{width:126px;height:126px}}
+@media(max-height:600px){header{padding:6px 0 14px}.device{width:108px;height:108px}.halo{inset:22px}.device svg{width:70px}h1{margin-top:6px;font-size:22px}main{padding-bottom:16px}}
+@media(max-height:430px){.device{display:none}nav{min-height:32px}}
 @media(prefers-color-scheme:dark){:root{--bg:#101115;--text:#f6f7fa;--muted:#b0b7c5;--brand:#67adff;--white:#202227;--line:#393b43;--ring:#509fff47}.primary{background:#0868d5}}
-@media(max-height:680px){header{padding-top:6px}.device{width:128px;height:128px}.halo{inset:25px}.device svg{width:76px}}
 @media(prefers-reduced-motion:no-preference){.busy .device:before{animation:pulse 1.6s ease-out infinite}@keyframes pulse{from{transform:scale(.62);opacity:1}to{transform:scale(1.15);opacity:0}}}
 </style>
 <main>
@@ -73,43 +72,27 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 <svg width="100" height="92" viewBox="0 0 104 92" aria-hidden="true"><defs><linearGradient id="display" x1="0" x2=".84" y2="1"><stop stop-color="#85dbff"/><stop offset=".55" stop-color="#007cff"/><stop offset="1" stop-color="#4044c5"/></linearGradient><linearGradient id="stand" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#8491a9"/><stop offset="1" stop-color="#c4cde0"/></linearGradient></defs>
 <path d="M42 63h20l2 14q0 3 7 5v3H33v-3q7-2 7-5z" fill="url(#stand)"/><rect x="3" y="8" width="98" height="62" rx="7" fill="#27314c"/><rect x="7" y="12" width="90" height="54" rx="4" fill="url(#display)"/>
 <path d="M7 51Q30 26 48 46T97 30V61Q97 66 92 66H12Q7 66 7 61" fill="#f6ffff" opacity=".18"/><path d="m35 39 34-15-11 30-7-11 10-12-14 10z" fill="white"/></svg></div>
-<h1 id="pc">发送到电脑</h1>
-<button id="switcher" hidden aria-haspopup="dialog"><span id="code"></span><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h14l-4-4M17 14H3l4 4"/></svg>切换电脑</button>
-<p id="status" role="status">正在确认配对…</p>
-<progress id="meter" max="100" value="0" hidden></progress>
+<h1><button id="switcher" aria-haspopup="dialog" disabled><span id="pc">iDrop</span></button></h1>
+<p id="code" hidden></p>
 </header>
-<div id="list" hidden></div>
-<div id="actions" hidden>
-<button id="photos" class="primary"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="2.5" y="3.5" width="19" height="17" rx="4"/><circle cx="8" cy="9" r="2"/><path d="m3 17 4-3 4 3 5-6 5 5"/></svg>选择照片或视频</button>
-<button id="files" class="alt"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M2 8V6q0-2 2-2h5l2 2h9q2 0 2 2v10q0 2-2 2H4q-2 0-2-2V8h20"/></svg>浏览文件</button>
-<input type="file" hidden id="album" accept="image/*,video/*" multiple><input type="file" hidden id="picker" multiple>
-</div>
-<button id="send" hidden class="primary">发送</button><button id="cancel" hidden class="alt">取消</button>
-<button id="retry" class="alt" hidden>重新连接</button>
-<p id="info">局域网直传 · 每个文件最多 4 GB</p>
-<details id="guide"><summary>添加到 iPhone 分享菜单</summary>
-<div class="guide">
-<div id="locked"><p>在电脑 iDrop 的设置中开启「快捷指令接口」，然后点下方刷新。</p><button id="refresh">刷新配对状态</button></div>
-<div id="steps" hidden>
-<p>快捷指令使用 HTTP，地址和内容在局域网内未加密。共享网络上，私密内容请优先使用本页的扫码发送。</p>
-<ol><li>复制这台电脑的专属地址。不要分享给其他人。<input id="endpoint" readonly aria-label="专属地址"><button id="copy">复制地址</button></li>
-<li>在「快捷指令」中新建指令，命名为「<b id="shortcutName">发送到我的电脑</b>」。打开详细信息，启用「在共享表单中显示」。输入类型选图像、媒体和文件。</li>
-<li>添加「获取 URL 内容」，在 URL 一栏粘贴专属地址。展开选项，把方法设为 <b>POST</b>，请求体选「表单」。</li>
-<li>新增字段，选择「文件」类型，键填 <b>file</b>，值选变量「快捷指令输入」。最后添加「显示结果」，保存。</li>
-<li>在照片中选一张图片，点「分享」并选择刚创建的指令。首次运行按提示允许连接，电脑上点「接受」。</li></ol>
-<p>有两台电脑时，复制这条快捷指令，分别使用各自的名称和专属地址。切换网页里的电脑不会改变快捷指令的目标。</p>
-<p>如需批量发送，请在本页面多选，或在指令里添加「重复每一项」，循环内把文件变量设为「重复项目」。</p>
-</div></div></details>
-<details><summary>配对与隐私</summary><div class="guide"><p>二维码相当于钥匙。扫码页面使用 AES-GCM 加密文件和文件名，页面本身通过本地 HTTP 加载，不能防止主动篡改。请在可信网络中使用，不要转发二维码。</p><p>如果换了网络或电脑地址改变，请重新扫码。电脑端可重置配对，让旧二维码和旧快捷指令地址失效。</p></div></details>
-<button id="forget">忘记当前电脑</button>
+<div id="filename" hidden></div>
+<p id="status" role="status"></p>
+<progress id="meter" max="100" value="0" hidden aria-label="发送进度"></progress>
+<button id="files" class="primary" hidden><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>选择并发送</button>
+<input type="file" hidden id="picker" multiple>
+<button id="cancel" hidden class="alt">取消传输</button>
+<button id="retry" class="primary" hidden>重新连接</button>
 <dialog id="devices-panel" aria-labelledby="devices-heading">
 <div class="row"><strong id="devices-heading">切换电脑</strong><button id="close-panel">完成</button></div>
 <div id="devices"></div>
-<p id="scan-tip" role="status">拍下另一台电脑的 iDrop 二维码，核对设备码后切换。照片只在本机识别。</p>
+<p id="scan-tip" role="status" hidden></p>
 <input id="scan-input" type="file" accept="image/*" capture="environment" hidden>
-<button id="scan" class="primary">添加另一台电脑</button>
+<button id="scan" class="primary">扫码添加电脑</button>
 <details id="pair-entry"><summary>粘贴配对链接</summary><input id="pair-link" type="url" placeholder="粘贴另一台电脑的配对链接" autocomplete="off" aria-label="配对链接"><button id="add-link">核对设备码</button></details>
-<p id="pair-note">请在切换前选好接收电脑。首次添加后，使用这个菜单在两台电脑间切换。</p>
+<details id="guide" hidden><summary>快捷指令地址</summary>
+<p>快捷指令使用明文 HTTP，仅在可信网络使用。</p>
+<input id="endpoint" readonly aria-label="专属地址"><button id="copy">复制地址</button></details>
+<button id="forget">忘记当前电脑</button>
 </dialog>
 </main>
 <script>/*CIPHER*/</script>
@@ -150,7 +133,7 @@ function renderMenu(){
  for(const item of [current,...peers]){
   let row=document.createElement('div'),choose=document.createElement('button'),minor=document.createElement('small');
   row.className='record';choose.textContent=item.name||'另一台电脑';
-  minor.textContent='设备码 '+item.code+' · '+item.host.split(':')[0];choose.append(minor);row.append(choose);
+  minor.textContent='设备码 '+item.code;choose.append(minor);row.append(choose);
   if(item===current){choose.disabled=true;let here=document.createElement('span');here.className='here';here.textContent='当前';row.append(here)}
   else{
    choose.onclick=()=>changeComputer(item);
@@ -163,8 +146,9 @@ function renderMenu(){
 }
 $('switcher').onclick=()=>{renderMenu();panel.showModal()};
 $('close-panel').onclick=()=>panel.close();
-panel.onclose=()=>{$('pair-link').value='';$('pair-entry').open=false;tip.textContent='拍下另一台电脑的 iDrop 二维码，核对设备码后切换。照片只在本机识别。'};
+panel.onclose=()=>{$('pair-link').value='';$('pair-entry').open=false;tip.hidden=true;tip.textContent='';$('guide').open=false};
 function addComputer(link){
+ tip.hidden=false;
  try{
   const u=new URL(link.trim()),[token,...fields]=u.hash.slice(1).split('&'),code=new URLSearchParams(fields.join('&')).get('code');
   if(!localHost(u.host)||u.protocol!=='http:'||u.pathname!=='/'||u.username||u.password||u.search||!/^[0-9a-f]{64}$/i.test(token)||!validCode(code))throw Error();
@@ -179,7 +163,7 @@ $('scan-input').onchange=async e=>{
  const photo=e.target.files[0];e.target.value='';if(!photo)return;
  const url=URL.createObjectURL(photo);
  try{
-  tip.textContent='正在本机识别二维码…';
+  tip.hidden=false;tip.textContent='正在识别…';
   const im=new Image();im.src=url;await im.decode();
   const c=document.createElement('canvas'),scale=Math.min(1,1500/Math.max(im.naturalWidth,im.naturalHeight));
   c.width=im.naturalWidth*scale;c.height=im.naturalHeight*scale;
@@ -201,14 +185,16 @@ async function post(route,fields,signal){
  return unlock(new Uint8Array(await r.arrayBuffer()),'reply/'+hex(b.slice(0,12)))
 }
 function view(){
- $('switcher').hidden=!connected||busy||!!selection.length;
- $('actions').hidden=!connected||busy||!!selection.length;$('send').hidden=!selection.length||busy;
- $('cancel').hidden=!selection.length;$('cancel').textContent=busy?'取消传输':'重新选择';
- $('meter').hidden=!busy;$('list').hidden=!selection.length;$('retry').hidden=connected;
- $('guide').hidden=!connected||busy;$('forget').hidden=busy||!connected;document.body.classList.toggle('busy',busy)
+ $('switcher').disabled=!connected||busy;
+ $('files').hidden=!connected||busy;
+ $('cancel').hidden=$('filename').hidden=!busy;
+ $('meter').hidden=!busy||!session;
+ $('retry').hidden=connected||!secret;
+ document.body.classList.toggle('busy',busy)
 }
 async function connect(){
  if(busy)return;
+ $('retry').disabled=true;$('connection').textContent='正在连接';say('');
  try{
  if(!/^[0-9a-f]{64}$/i.test(secret))throw Error('请用相机扫描电脑上的配对二维码');
  key=Uint8Array.from(secret.match(/../g),n=>parseInt(n,16));
@@ -218,25 +204,24 @@ async function connect(){
  if(pendingPeer){remember(pendingPeer);pendingPeer=null}
  try{localStorage.setItem('idrop.key',secret);localStorage.removeItem('luma')}catch{}
  $('code').textContent='设备码 '+hello.code;
- $('shortcutName').textContent='发送到'+hello.pc+' · '+hello.code;
+ $('code').hidden=false;
+ $('switcher').setAttribute('aria-label',hello.pc+'，切换电脑');
  document.title='iDrop · '+hello.pc+' · '+hello.code;
  $('pc').textContent=hello.pc;$('connection').textContent='已连接';$('connection').className='on';connected=true;
- $('endpoint').value=hello.shortcut;$('locked').hidden=!!hello.shortcut;$('steps').hidden=!hello.shortcut;
- say('选择要发送到这台电脑的内容')
- }catch(e){connected=false;$('connection').textContent='未连接';$('connection').className='';say(e instanceof TypeError?'请确认电脑在线，再扫描新二维码':e.message)}
- view()
+ $('endpoint').value=hello.shortcut;$('guide').hidden=!hello.shortcut;
+ say('')
+ }catch(e){connected=false;$('pc').textContent=secret?'连接失败':'扫码配对';$('code').hidden=true;$('connection').textContent='未连接';$('connection').className='';say(e instanceof TypeError?'请确认电脑在线，再扫描新二维码':e.message)}
+ $('retry').disabled=false;view()
 }
-$('photos').onclick=()=>$('album').click();$('files').onclick=()=>$('picker').click();
-$('retry').onclick=$('refresh').onclick=connect;
-$('forget').onclick=()=>{try{for(const k of ['idrop.key','luma','idrop.peers'])localStorage.removeItem(k)}catch{}location.reload()};
+$('files').onclick=()=>$('picker').click();
+$('retry').onclick=connect;
+$('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;try{for(const k of ['idrop.key','luma'])localStorage.removeItem(k)}catch{}location.reload()};
 $('copy').onclick=async()=>{let f=$('endpoint');f.focus();f.select();f.setSelectionRange(0,f.value.length);try{if(navigator.clipboard)await navigator.clipboard.writeText(f.value);else if(!document.execCommand('copy'))throw Error();$('copy').textContent='已复制'}catch{$('copy').textContent='长按上方地址并复制'}};
-const fmt=n=>n>1048576?(n/1048576).toFixed(1)+' MB':Math.ceil(n/1024)+' KB';
-$('album').onchange=$('picker').onchange=e=>{
+$('picker').onchange=e=>{
+ if(busy||!connected)return;
  selection=Array.from(e.target.files);e.target.value='';if(!selection.length)return;
  if(selection.some(f=>f.size>4294967296)){selection=[];say('单个文件不能超过 4 GB');return}
- $('list').replaceChildren();
- selection.forEach(f=>{let row=document.createElement('div');row.className='item';for(let t of [f.name,fmt(f.size)]){let s=document.createElement('span');s.textContent=t;row.append(s)}$('list').append(row)});
- $('send').textContent='发送 '+selection.length+' 个文件';say('请在电脑上逐个确认接收');view()
+ send()
 };
 async function preview(f){
  if(!f.type.startsWith('image/')||f.size>16000000)return '';
@@ -244,31 +229,32 @@ async function preview(f){
  try{let im=new Image();im.src=url;await im.decode();let s=Math.min(im.width,im.height);let c=document.createElement('canvas');c.width=c.height=144;c.getContext('2d').drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,144,144);return c.toDataURL('image/jpeg',.78).split(',')[1]}catch{return ''}finally{URL.revokeObjectURL(url)}
 }
 $('cancel').onclick=()=>{
- if(busy){stopped=true;aborter.abort();if(session)post('/cancel',{session}).catch(()=>{});return}
- selection=[];say('选择要发送到这台电脑的内容');view()
+ if(!busy)return;
+ stopped=true;aborter.abort();if(session)post('/cancel',{session}).catch(()=>{})
 };
-$('send').onclick=async()=>{
+async function send(){
  if(busy||!selection.length)return;
  busy=true;stopped=false;aborter=new AbortController();let count=0;view();
  try{
  for(const f of selection){
- session='';$('meter').value=0;say('请在电脑屏幕正上方点「接受」');
+ session='';$('meter').value=0;view();
+ $('filename').textContent=f.name;say('等待电脑接受…');
  const thumb=await preview(f);
- const ticket=await post('/offer',{name:f.name,size:f.size,thumb},aborter.signal);session=ticket.session;
+ const ticket=await post('/offer',{name:f.name,size:f.size,thumb},aborter.signal);session=ticket.session;view();say('正在发送…');
  const block=2097152;
  for(let i=0;i===0||i*block<f.size;i++){
  let data=new Uint8Array(await f.slice(i*block,(i+1)*block).arrayBuffer());
  let r=await fetch('/chunk',{method:'POST',signal:aborter.signal,headers:{'X-Transfer':session,'X-Index':String(i)},body:lock(data,'chunk/'+session+'/'+i)});
  if(!r.ok)throw Error((await r.text()).slice(0,90)||'传输中断');
  let ack=unlock(new Uint8Array(await r.arrayBuffer()),'ok/'+session+'/'+i);
- let n=f.size?Math.round(100*ack.done/f.size):100;$('meter').value=n;say('正在发送 '+(count+1)+' / '+selection.length+' · '+n+'%')
+ let n=f.size?Math.round(100*ack.done/f.size):100;$('meter').value=n;say((selection.length>1?(count+1)+' / '+selection.length+' · ':'正在发送 ')+n+'%')
  }
- session='';$('list').children[count].lastChild.textContent='已送达';count++
+ session='';count++
  }
- say('已送达 '+count+' 个文件');selection=[]
+ say(count===1?'已送达':'已送达 '+count+' 个文件');selection=[]
  }catch(e){if(session)post('/cancel',{session}).catch(()=>{});say((count?'已送达 '+count+' 个。':'')+(stopped?'已取消':e instanceof TypeError?'网络中断，请确认电脑在线后重试':e.message));selection=[]}
- finally{busy=false;session='';view()}
-};
+ finally{busy=false;session='';$('filename').textContent='';view()}
+}
 connect()
 </script>
 </html>

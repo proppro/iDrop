@@ -65,6 +65,7 @@ public partial class MainWindow:Window {
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 iDrop",null,(_,_)=>Reveal());
         menu.Items.Add("接收文件夹",null,(_,_)=>OpenFolder());
+        menu.Items.Add("预览接收弹窗",null,(_,_)=>Demo(this,new RoutedEventArgs()));
         menu.Items.Add("设置",null,(_,_)=>{Reveal();SetView(true);});
         menu.Items.Add(new Forms.ToolStripSeparator());
         pauseItem=(Forms.ToolStripMenuItem)menu.Items.Add("暂停接收",null,(_,_)=>Pause(this,new RoutedEventArgs()));
@@ -104,10 +105,14 @@ public partial class MainWindow:Window {
         State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":paired?"手机已配对":"准备接收";
         Light.Fill=new SolidColorBrush(ok?Color.FromRgb(30,174,89):Color.FromRgb(222,144,40));
         tray.Text="iDrop · "+config.DisplayName+" · "+State.Text;
-        Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":service.Paused?"恢复接收后，手机就可以继续发送。":!ok?"请连接 Wi-Fi 或有线网络，连接后自动刷新。":paired?"在手机上选择文件，然后在这里确认接收。":"iPhone 连上同一 Wi-Fi，用相机扫码。\n二维码仅供本人使用，请勿转发。";
+        Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":!service.Paused&&!ok?"请连接 Wi-Fi 或有线网络。":"";
+        Hint.Visibility=Hint.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+        CodeLabel.Visibility=CodeDivider.Visibility=ok?Visibility.Visible:Visibility.Collapsed;
         AddressBtn.IsEnabled=ok;
-        AddressText.Text=ok?service.Local[7..]:"暂无配对地址";
-        PauseBtn.Content=pauseItem.Text=service.Paused?"恢复接收":"暂停接收";
+        pauseItem.Text=service.Paused?"恢复接收":"暂停接收";
+        PauseBtn.Visibility=service.Paused?Visibility.Visible:Visibility.Collapsed;
+        QRBox.Visibility=ok?Visibility.Visible:Visibility.Collapsed;
+        Brand.VerticalAlignment=ok?VerticalAlignment.Bottom:VerticalAlignment.Center;
     }
     public void Reveal(){Show();WindowState=WindowState.Normal;Activate();}
     async Task Exit(){
@@ -142,10 +147,13 @@ public partial class MainWindow:Window {
     void SetView(bool on){
         if(!on && Settings.Visibility==Visibility.Visible)SaveName();
         Settings.Visibility=on?Visibility.Visible:Visibility.Collapsed;Home.Visibility=on?Visibility.Collapsed:Visibility.Visible;
+        if(!on)Advanced.IsExpanded=false;
+        Gear.ToolTip=on?"完成":"设置";
+        System.Windows.Automation.AutomationProperties.SetName(Gear,on?"完成":"设置");
         GearIcon.Text=on?"\uE711":"\uE713";
     }
     async void CopyLink(object s,RoutedEventArgs e){
-        try{Clipboard.SetText(service.Link);AddressText.Text="已复制配对链接";await Task.Delay(1900);Refresh();}
+        try{Clipboard.SetText(service.Link);AddressText.Text="已复制";await Task.Delay(1500);AddressText.Text="复制配对链接";}
         catch{MessageBox.Show("剪贴板正被占用，请稍后再试。");}
     }
     void Pause(object s,RoutedEventArgs e){
@@ -228,7 +236,7 @@ public partial class Notice:Window {
         if(p.Image is {Length:>2} bytes && bytes.Length<60000&&bytes[0]==255 && bytes[1]==216){
             try{Preview.Background=new ImageBrush(MainWindow.ImageOf(bytes,128)){Stretch=Stretch.UniformToFill};}catch{}
         }
-        TitleText.Text=test?"iDrop · 预览":"iDrop";
+        TitleText.Text=test?"iDrop · 预览":p.Sender;
         var area=SystemParameters.WorkArea;
         WindowStartupLocation=WindowStartupLocation.Manual;
         Left=area.Left+(area.Width-Width)/2;
@@ -253,14 +261,14 @@ public partial class Notice:Window {
         if(name.Length>19 && ext.Length<=12)name=name[..Math.Min(12,name.Length-ext.Length)]+"…"+ext;
         FileLabel.Text=name;FileLabel.ToolTip=p.Name;
         FileSize.Text=p.Size<0&&!p.Finished?"":Config.Size(p.Size<0?p.Done:p.Size);
-        Time.Text="现在";
+        Time.Text="";
         if(p.Finished){
             bool ok=p.Error=="";
             Progress.Visibility=Visibility.Collapsed;
             TitleText.Text=demo?"iDrop · 预览":ok?"iDrop · 已接收":"iDrop · 未完成";
-            Description.Text=demo?"这是预览，不会保存文件":ok?$"已收到来自 {p.Sender} 的{p.Kind}":p.Error;
+            Description.Text=demo?"这是预览，不会保存文件":ok?$"来自 {p.Sender}":p.Error;
             Decline.Content="关闭"; Grid.SetColumnSpan(Decline,ok&&!demo?1:3);
-            Accept.Content="在文件夹中显示";Accept.Visibility=ok&&!demo?Visibility.Visible:Visibility.Collapsed;
+            Accept.Content="显示文件";Accept.Visibility=ok&&!demo?Visibility.Visible:Visibility.Collapsed;
             if(!scheduled){scheduled=true;_ = CloseLater();}
         }else if(p.Decision.Task.IsCompleted){
             Progress.Visibility=Visibility.Visible;
@@ -269,7 +277,7 @@ public partial class Notice:Window {
             Description.Text="正在接收"+p.Kind+"  ·  "+(p.Size<0?Config.Size(p.Done):((int)Progress.Value)+"%");
             Time.Text=p.Done>0?Config.Size((long)(p.Done/Math.Max(.15,p.Watch.Elapsed.TotalSeconds)))+"/s":"";
             Accept.Visibility=Visibility.Collapsed;Grid.SetColumnSpan(Decline,3);Decline.Content="取消传输";
-        }else Description.Text=p.Sender+" 想与你共享"+(p.Kind=="照片"?"一张照片":p.Kind=="文件"?"一个文件":"一段"+p.Kind);
+        }else Description.Text="接收"+p.Kind+"？";
     }
     async Task CloseLater(){await Task.Delay(8400);if(!closed)Close();}
     public async void Approve(object sender,RoutedEventArgs e){
