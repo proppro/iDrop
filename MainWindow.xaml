@@ -1,0 +1,80 @@
+<Window x:Class="Luma.MainWindow"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="iDrop" SizeToContent="Height" Width="458" WindowStyle="None" AllowsTransparency="True" Background="Transparent"
+ FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" FontSize="14" Foreground="#171921" ShowInTaskbar="True" ResizeMode="NoResize" WindowStartupLocation="CenterScreen"
+ UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+<Window.Resources>
+ <Style TargetType="Button" x:Key="button">
+ <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="14,8"/><Setter Property="FontSize" Value="14"/><Setter Property="Background" Value="#E6EAF1"/><Setter Property="Foreground" Value="#1B202C"/>
+ <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button"><Border x:Name="base" Padding="{TemplateBinding Padding}" Background="{TemplateBinding Background}" CornerRadius="10"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+ <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".79" TargetName="base"/></Trigger><Trigger Property="IsPressed" Value="True"><Setter Property="Opacity" Value=".58" TargetName="base"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45" TargetName="base"/></Trigger></ControlTemplate.Triggers>
+ </ControlTemplate></Setter.Value></Setter>
+ </Style>
+ <Style TargetType="Button" BasedOn="{StaticResource button}"/>
+ <Style x:Key="link" TargetType="Button" BasedOn="{StaticResource button}"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="#0865C9"/><Setter Property="Padding" Value="7,6"/></Style>
+ <Style TargetType="TextBlock" x:Key="caption"><Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="#596273"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="LineHeight" Value="21"/></Style>
+ <Style TargetType="CheckBox"><Setter Property="Margin" Value="0,9"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Cursor" Value="Hand"/></Style>
+</Window.Resources>
+<Border Margin="21,14,21,26" CornerRadius="23" Background="#FAF8F9FD" Padding="19,14,19,18">
+ <Border.Effect><DropShadowEffect BlurRadius="28" ShadowDepth="6" Direction="270" Color="#181D32" Opacity=".25"/></Border.Effect>
+ <StackPanel>
+ <Grid Height="32" MouseLeftButtonDown="MoveWindow" Background="Transparent">
+ <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+ <Button Background="#FF605D" Margin="1,0,8,0" Padding="0" Width="13" Height="13" Click="HideMe" ToolTip="收起到托盘" AutomationProperties.Name="收起到托盘"/>
+ <Button Background="#FFBD39" Margin="0,0,8,0" Padding="0" Width="13" Height="13" Click="MinMe" ToolTip="最小化" AutomationProperties.Name="最小化"/>
+ <Button Background="#2AC845" Padding="0" Width="13" Height="13" Click="ShowFolder" ToolTip="打开接收文件夹" AutomationProperties.Name="打开接收文件夹"/>
+ </StackPanel>
+ <TextBlock Text="iDrop" FontWeight="SemiBold" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+ <Button x:Name="Gear" HorizontalAlignment="Right" Background="Transparent" Padding="6,4" Click="ToggleSettings" ToolTip="设置" AutomationProperties.Name="设置"><TextBlock x:Name="GearIcon" Text="&#xE713;" FontFamily="Segoe Fluent Icons" FontSize="18"/></Button>
+ </Grid>
+ <StackPanel x:Name="Home">
+ <Grid Height="238" Margin="0,7,0,0">
+ <Ellipse Width="236" Height="236" Stroke="#1A157AFD"/>
+ <Ellipse Width="208" Height="208" Stroke="#29157AFD"/>
+ <Ellipse Width="181" Height="181" Stroke="#412783F9"/>
+ <Border Width="171" Height="171" Background="White" CornerRadius="22">
+ <Border.Effect><DropShadowEffect ShadowDepth="5" BlurRadius="16" Color="#1E5CAA" Opacity=".13"/></Border.Effect>
+ <Image x:Name="QR" Width="159" Height="159" Margin="0,0,0,5" RenderOptions.BitmapScalingMode="NearestNeighbor" Stretch="Uniform"/>
+ </Border>
+ <Image x:Name="Brand" Height="43" Width="43" VerticalAlignment="Bottom" Margin="0,0,0,1"/>
+ </Grid>
+ <TextBlock x:Name="Device" Text="我的电脑" HorizontalAlignment="Center" FontWeight="SemiBold" FontSize="23" TextTrimming="CharacterEllipsis" Margin="0,10,0,3"/>
+ <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,2,0,0">
+ <Ellipse Name="Light" Fill="#2ABA64" Width="8" Height="8" Margin="0,0,7,0"/><TextBlock x:Name="State" Text="正在准备" FontSize="13" Foreground="#4C5669"/>
+ <Border Width="1" Background="#CCD2DC" Margin="10,3"/>
+ <TextBlock x:Name="CodeLabel" FontSize="13" Foreground="#4C5669"/>
+ </StackPanel>
+ <TextBlock x:Name="Hint" Style="{StaticResource caption}" TextAlignment="Center" Margin="0,16,0,17" Text="iPhone 连上同一 Wi-Fi，用相机扫码。"/>
+ <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="11"/><ColumnDefinition/></Grid.ColumnDefinitions>
+ <Button Height="40" Click="Demo" Content="预览接收弹窗"/>
+ <Button Height="40" Background="#0768D9" Foreground="White" Grid.Column="2" Click="ShowFolder" Content="打开接收文件夹"/>
+ </Grid>
+ <Grid Margin="0,13,0,0"><Button Style="{StaticResource link}" x:Name="AddressBtn" Click="CopyLink" HorizontalAlignment="Left" ToolTip="复制配对链接，请勿转发" FontSize="13"><StackPanel Orientation="Horizontal"><TextBlock FontFamily="Segoe Fluent Icons" Text="&#xE8C8;" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock x:Name="AddressText"/></StackPanel></Button>
+ <Button x:Name="PauseBtn" Content="暂停接收" Style="{StaticResource link}" Click="Pause" HorizontalAlignment="Right" FontSize="13"/></Grid>
+ </StackPanel>
+ <StackPanel x:Name="Settings" Visibility="Collapsed">
+ <TextBlock Text="接收设置" FontWeight="SemiBold" FontSize="23" Margin="4,10,0,9"/>
+ <Border Background="White" CornerRadius="14" Padding="15,8">
+ <StackPanel>
+ <DockPanel Margin="0,4,0,2"><TextBlock Text="电脑名称" VerticalAlignment="Center" Margin="0,0,16,0"/>
+ <Border CornerRadius="7" Background="#F1F4FA" Padding="10,6"><TextBox x:Name="DeviceAlias" MaxLength="22" BorderThickness="0" Background="Transparent" KeyDown="EditKey" AutomationProperties.Name="电脑名称" ToolTip="仅用于 iDrop，留空恢复 Windows 电脑名"/></Border></DockPanel>
+ <TextBlock Style="{StaticResource caption}" Text="手机上显示此名称。点「完成」后刷新手机页面。"/>
+ <Separator Background="#E7EAF1" Margin="0,5,0,1"/>
+ <CheckBox x:Name="StartLogin" Content="登录 Windows 后在托盘运行" Click="LoginClick"/>
+ <Separator Background="#E7EAF1" Margin="0,4"/>
+ <DockPanel Margin="0,5"><Button Style="{StaticResource link}" DockPanel.Dock="Right" Click="Choose" Content="更改…"/><TextBlock VerticalAlignment="Center" Text="文件保存位置"/></DockPanel>
+ <TextBlock Name="FolderName" Style="{StaticResource caption}" Margin="0,0,0,8"/>
+ </StackPanel></Border>
+ <Border Margin="0,12" Background="White" CornerRadius="14" Padding="15,8">
+ <StackPanel>
+ <CheckBox Name="Shortcut" Content="启用 iPhone 快捷指令接口" Click="ShortcutClick"/>
+ <TextBlock Style="{StaticResource caption}" Text="从系统分享菜单发送。快捷指令使用明文 HTTP，仅在可信网络开启。开启后，请用相机扫码，在页面底部查看配置步骤。" Margin="0,0,0,8"/>
+ <Separator Background="#E7EAF1" Margin="0,4"/>
+ <Button Click="Repair" HorizontalAlignment="Left" Style="{StaticResource link}" Content="重置配对" Foreground="#C33830" Padding="0,6"/>
+ <TextBlock Style="{StaticResource caption}" Text="旧二维码和快捷指令地址将失效。每份文件都需要你确认接收。" Margin="0,0,0,9"/>
+ </StackPanel></Border>
+ <Button Click="ToggleSettings" Background="#0768D9" Foreground="White" Height="40" Content="完成" Margin="0,5,0,0"/>
+ </StackPanel>
+ </StackPanel>
+</Border>
+</Window>

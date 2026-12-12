@@ -1,0 +1,290 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Diagnostics;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using System.Runtime.InteropServices;
+using QRCoder;
+using Forms=System.Windows.Forms;
+using Color=System.Windows.Media.Color;
+namespace Luma;
+static class Entry {
+    static EventWaitHandle? show;
+    [STAThread]
+    static void Main(string[] args){
+#if DEBUG
+        Config.Testing=args.Contains("--qa");
+        Config.Peer=Config.Testing && args.Contains("--peer");
+#endif
+        var suffix=Config.Testing?(Config.Peer?".Peer":".Test"):"";
+        using var mutex=new Mutex(true,@"Local\iDrop.Single"+suffix,out bool first);
+        show=new EventWaitHandle(false,EventResetMode.AutoReset,@"Local\iDrop.Open"+suffix);
+        if(!first){show.Set();return;}
+        var app=new Application{ShutdownMode=ShutdownMode.OnExplicitShutdown};
+        app.DispatcherUnhandledException+=(o,e)=>{File.AppendAllText(Path.Combine(Config.Root,"error.log"),DateTime.Now+" "+e.Exception.GetType().Name+" "+e.Exception.StackTrace+"\n");e.Handled=true;};
+        try{
+            var window=new MainWindow(args);app.MainWindow=window;
+            ThreadPool.RegisterWaitForSingleObject(show,(_,__)=>app.Dispatcher.BeginInvoke(window.Reveal),null,-1,false);
+            app.Run();
+        }catch(Exception e){Directory.CreateDirectory(Config.Root);File.WriteAllText(Path.Combine(Config.Root,"startup-error.txt"),e.ToString());MessageBox.Show("启动失败，请检查本地配置或端口。\n"+e.Message,"iDrop");}
+    }
+}
+public partial class MainWindow:Window {
+    public static MainWindow Instance=null!;
+    readonly Forms.NotifyIcon tray;
+    readonly Config config;
+    readonly Receiver service;
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(5)};
+    Notice? banner;
+    bool exiting,restarting,online;
+    DateTime last;
+    readonly string[] flags;
+    Forms.ToolStripMenuItem pauseItem;
+    public static BitmapSource LogoArt=null!;
+    public MainWindow(string[] args){
+        Instance=this;flags=args;
+        config=Config.Load();
+        if(Config.Testing)config.Shortcut=true;
+        service=new Receiver(config,p=>Dispatcher.BeginInvoke(()=>ShowParcel(p)));
+        service.Paired=()=>Dispatcher.BeginInvoke(()=>{last=DateTime.Now;Refresh();});
+        InitializeComponent();
+        Resources[typeof(Button)]=Resources["button"];
+        LogoArt=Logo();Brand.Source=Icon=LogoArt;
+        UpdateName();
+        StartLogin.IsChecked=Config.Startup;Shortcut.IsChecked=config.Shortcut;
+        FolderName.Text=config.Folder;
+        var menu=new Forms.ContextMenuStrip();
+        menu.Items.Add("打开 iDrop",null,(_,_)=>Reveal());
+        menu.Items.Add("接收文件夹",null,(_,_)=>OpenFolder());
+        menu.Items.Add("设置",null,(_,_)=>{Reveal();SetView(true);});
+        menu.Items.Add(new Forms.ToolStripSeparator());
+        pauseItem=(Forms.ToolStripMenuItem)menu.Items.Add("暂停接收",null,(_,_)=>Pause(this,new RoutedEventArgs()));
+        menu.Items.Add("退出",null,async (_,_)=>await Exit());
+        tray=new Forms.NotifyIcon{Icon=TrayIcon(),Text="iDrop",ContextMenuStrip=menu,Visible=true};
+        tray.MouseClick+=(_,e)=>{if(e.Button==Forms.MouseButtons.Left)Reveal();};
+        Closing+=(_,e)=>{if(!exiting){e.Cancel=true;Hide();}};
+        Application.Current.Exit+=(_,_)=>{tray.Visible=false;tray.Dispose();};
+        Dispatcher.BeginInvoke(async ()=>{
+            if(!flags.Contains("--tray"))Reveal();
+            await Listen();
+            if(Config.Testing) File.WriteAllText(Path.Combine(Config.Root,"local-test-link"),service.Link);
+            timer.Tick+=async (_,_)=>{
+                if(!exiting&&!restarting && service.Current==null && (!online||!Equals(service.Address,Config.Address())))await Listen();
+                else if(online)Refresh();
+            };timer.Start();
+            if(flags.Contains("--demo"))Demo(this,new RoutedEventArgs());
+            if(Config.Testing && flags.Contains("--capture"))await CaptureAll();
+        });
+    }
+    async Task Listen(){
+        restarting=true;
+        try{await service.Stop();await service.Start();online=true;}
+        catch{online=false;}
+        finally{restarting=false;}
+        Refresh(true);
+    }
+    void Refresh(bool update=false){
+        bool ok=online&&(service.Address!=null||Config.Testing)&&!service.Paused;
+        if(ok&&(update||QR.Source==null)){
+            using var data=QRCodeGenerator.GenerateQrCode(service.Link,QRCodeGenerator.ECCLevel.M);
+            using var code=new PngByteQRCode(data);
+            QR.Source=ImageOf(code.GetGraphic(6));
+        }
+        if(!ok)QR.Source=null;
+        var paired=(DateTime.Now-last).TotalSeconds<60;
+        State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":paired?"手机已配对":"准备接收";
+        Light.Fill=new SolidColorBrush(ok?Color.FromRgb(30,174,89):Color.FromRgb(222,144,40));
+        tray.Text="iDrop · "+config.DisplayName+" · "+State.Text;
+        Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":service.Paused?"恢复接收后，手机就可以继续发送。":!ok?"请连接 Wi-Fi 或有线网络，连接后自动刷新。":paired?"在手机上选择文件，然后在这里确认接收。":"iPhone 连上同一 Wi-Fi，用相机扫码。\n二维码仅供本人使用，请勿转发。";
+        AddressBtn.IsEnabled=ok;
+        AddressText.Text=ok?service.Local[7..]:"暂无配对地址";
+        PauseBtn.Content=pauseItem.Text=service.Paused?"恢复接收":"暂停接收";
+    }
+    public void Reveal(){Show();WindowState=WindowState.Normal;Activate();}
+    async Task Exit(){
+        if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
+        exiting=true;timer.Stop();service.Paused=true;tray.Visible=false;await service.Stop();Application.Current.Shutdown();
+    }
+    void MoveWindow(object s,MouseButtonEventArgs e){if(e.ChangedButton==MouseButton.Left&&e.LeftButton==MouseButtonState.Pressed)DragMove();}
+    void MinMe(object s,RoutedEventArgs e)=>WindowState=WindowState.Minimized;
+    void HideMe(object s,RoutedEventArgs e)=>Hide();
+    void ShowFolder(object s,RoutedEventArgs e)=>OpenFolder();
+    public void OpenFolder(string? target=null){
+        try{var dir=target==null?config.Folder:Path.GetDirectoryName(target)!;
+            Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo("explorer.exe",target==null?"\""+dir+"\"":"/select,\""+target+"\""){UseShellExecute=true});}
+        catch{MessageBox.Show("无法打开文件夹，请在设置中更改保存位置。","iDrop");}
+    }
+    void ToggleSettings(object s,RoutedEventArgs e)=>SetView(Settings.Visibility!=Visibility.Visible);
+    void UpdateName(){
+        Device.Text=config.DisplayName;
+        Device.ToolTip=Device.Text;
+        CodeLabel.Text="设备码  "+config.Code;
+        DeviceAlias.Text=config.DisplayName;
+    }
+    void SaveName(){
+        var name=DeviceAlias.Text.Trim();
+        config.Alias=name==Environment.MachineName?"":name;
+        config.Save();
+        UpdateName();
+    }
+    void EditKey(object s,KeyEventArgs e){
+        if(e.Key==Key.Enter){e.Handled=true;SetView(false);}
+    }
+    void SetView(bool on){
+        if(!on && Settings.Visibility==Visibility.Visible)SaveName();
+        Settings.Visibility=on?Visibility.Visible:Visibility.Collapsed;Home.Visibility=on?Visibility.Collapsed:Visibility.Visible;
+        GearIcon.Text=on?"\uE711":"\uE713";
+    }
+    async void CopyLink(object s,RoutedEventArgs e){
+        try{Clipboard.SetText(service.Link);AddressText.Text="已复制配对链接";await Task.Delay(1900);Refresh();}
+        catch{MessageBox.Show("剪贴板正被占用，请稍后再试。");}
+    }
+    void Pause(object s,RoutedEventArgs e){
+        if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
+        service.Paused=!service.Paused;last=default;Refresh(true);
+    }
+    void LoginClick(object s,RoutedEventArgs e){try{Config.Startup=StartLogin.IsChecked==true;}catch{StartLogin.IsChecked=Config.Startup;MessageBox.Show("无法修改启动项。");}}
+    void ShortcutClick(object s,RoutedEventArgs e){config.Shortcut=Shortcut.IsChecked==true;config.Save();}
+    void Repair(object s,RoutedEventArgs e){
+        if(service.Current!=null){MessageBox.Show("传输期间不能重置配对。");return;}
+        if(MessageBox.Show("所有手机需重新扫码，旧快捷指令地址也会失效。","重置配对？",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
+        config.Reset();last=default;SetView(false);Refresh(true);
+    }
+    void Choose(object s,RoutedEventArgs e){
+        var dlg=new Microsoft.Win32.OpenFolderDialog{Title="选择接收文件夹",InitialDirectory=config.Folder};
+        if(dlg.ShowDialog()==true){config.Destination=dlg.FolderName;config.Save();FolderName.Text=config.Folder;}
+    }
+    void Demo(object s,RoutedEventArgs e){
+        if(service.Current!=null)return;
+        ShowParcel(new Parcel{Name="IMG_0428.HEIC",Sender="iPhone",Web=true,Size=3201300},true);
+    }
+    public void ShowParcel(Parcel p,bool demo=false){
+        if(banner?.Item==p){banner.Render();return;}
+        if(p.Finished)return;
+        banner?.Close();
+        banner=new Notice(p,demo);
+        banner.Closed+=(s,_)=>{if(s==banner)banner=null;};
+        banner.Show();banner.Render();
+        if(!demo)System.Media.SystemSounds.Asterisk.Play();
+        if(Config.Testing&&flags.Contains("--auto")&&!demo){
+            var b=banner;
+            _=Dispatcher.InvokeAsync(async ()=>{await Task.Delay(350);if(b.IsVisible){if(p.Name.StartsWith("reject"))b.Reject(b,new RoutedEventArgs());else b.Approve(b,new RoutedEventArgs());}});
+        }
+    }
+    public static BitmapImage ImageOf(byte[] bytes,int pixels=0){
+        using var ms=new MemoryStream(bytes);
+        var img=new BitmapImage();img.BeginInit();img.CacheOption=BitmapCacheOption.OnLoad;
+        if(pixels>0)img.DecodePixelWidth=pixels;
+        img.StreamSource=ms;img.EndInit();img.Freeze();return img;
+    }
+    static BitmapSource Logo(){
+        var v=new DrawingVisual();
+        using(var d=v.RenderOpen()){
+            var g=new LinearGradientBrush(Color.FromRgb(63,190,255),Color.FromRgb(41,65,225),75);
+            g.GradientStops.Add(new GradientStop(Color.FromRgb(0,119,254),.58));
+            d.DrawRoundedRectangle(g,null,new Rect(2,2,124,124),31,31);
+            foreach(int r in new[]{34,46,58})d.DrawEllipse(null,new Pen(new SolidColorBrush(Color.FromArgb((byte)(196-r*2),221,250,255)),2.4),new Point(64,64),r,r);
+            d.DrawGeometry(Brushes.White,null,Geometry.Parse("M 26,63 L 101,28 Q 104,27 103,31 L 77,99 Q 76,102 74,99 L 58,74 87,42 51,69 27,66 Z"));
+        }
+        var img=new RenderTargetBitmap(128,128,96,96,PixelFormats.Pbgra32);img.Render(v);img.Freeze();return img;
+    }
+    [DllImport("user32.dll")]static extern bool DestroyIcon(IntPtr i);
+    static System.Drawing.Icon TrayIcon(){
+        using var ms=new MemoryStream();var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(LogoArt));enc.Save(ms);ms.Position=0;
+        using var b=new System.Drawing.Bitmap(ms);var h=b.GetHicon();try{return (System.Drawing.Icon)System.Drawing.Icon.FromHandle(h).Clone();}finally{DestroyIcon(h);}
+    }
+    static void Snap(Window win,string name){
+        win.UpdateLayout();var img=new RenderTargetBitmap((int)win.ActualWidth*2,(int)win.ActualHeight*2,192,192,PixelFormats.Pbgra32);img.Render(win);
+        var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(img));using var fs=File.Create(Path.Combine(Config.Root,name+".png"));enc.Save(fs);
+    }
+    async Task CaptureAll(){
+        var icon=new PngBitmapEncoder();icon.Frames.Add(BitmapFrame.Create(LogoArt));
+        using(var iconStream=File.Create(Path.Combine(Config.Root,"art.png"))) icon.Save(iconStream);
+        await Task.Delay(500);Snap(this,"home");SetView(true);await Task.Delay(170);Snap(this,"settings");SetView(false);
+        Demo(this,new RoutedEventArgs());await Task.Delay(380);if(banner!=null)Snap(banner,"incoming");
+        banner?.Approve(this,new RoutedEventArgs());await Task.Delay(530);if(banner!=null)Snap(banner,"progress");
+        await Task.Delay(1600);if(banner!=null)Snap(banner,"complete");await Exit();
+    }
+}
+public partial class Notice:Window {
+    public readonly Parcel Item;
+    readonly bool demo;
+    bool closed,scheduled;
+    public Notice(Parcel p,bool test){
+        Item=p;demo=test;
+        InitializeComponent();
+        Accept.Style=Decline.Style=(Style)MainWindow.Instance.Resources["button"];
+        Logo.Source=MainWindow.LogoArt;
+        FileIcon.Text=p.Kind=="照片"?"\uEB9F":p.Kind=="视频"?"\uE714":"\uE8A5";
+        if(p.Image is {Length:>2} bytes && bytes.Length<60000&&bytes[0]==255 && bytes[1]==216){
+            try{Preview.Background=new ImageBrush(MainWindow.ImageOf(bytes,128)){Stretch=Stretch.UniformToFill};}catch{}
+        }
+        TitleText.Text=test?"iDrop · 预览":"iDrop";
+        var area=SystemParameters.WorkArea;
+        WindowStartupLocation=WindowStartupLocation.Manual;
+        Left=area.Left+(area.Width-Width)/2;
+        Top=area.Top+4;
+        if(Config.Testing)ContentRendered+=(_,_)=>File.WriteAllText(Path.Combine(Config.Root,"position.json"),
+            System.Text.Json.JsonSerializer.Serialize(new{Left,Top,ActualWidth,WorkLeft=area.Left,WorkWidth=area.Width,WorkTop=area.Top}));
+        Closed+=(_,_)=>{closed=true;if(!p.Finished&&!p.Decision.Task.IsCompleted)p.Decision.TrySetResult(false);};
+        Closing+=(_,e)=>{if(!demo && !p.Finished && p.Decision.Task.IsCompletedSuccessfully && p.Decision.Task.Result){e.Cancel=true;p.Cancel.Cancel();}};
+        PreviewKeyDown+=(_,e)=>{if(e.Key==Key.Escape)Reject(this,new RoutedEventArgs());};
+        if(SystemParameters.ClientAreaAnimation){
+            Sheet.RenderTransform=new TranslateTransform();
+            Loaded+=(_,_)=>{var anim=new DoubleAnimation(-24,0,TimeSpan.FromMilliseconds(285)){EasingFunction=new ExponentialEase{Exponent=5,EasingMode=EasingMode.EaseOut}};
+                Sheet.RenderTransform.BeginAnimation(TranslateTransform.YProperty,anim);
+                Sheet.BeginAnimation(OpacityProperty,new DoubleAnimation(.35,1,TimeSpan.FromMilliseconds(180)));};
+        }
+    }
+    public void Render(){
+        if(closed)return;
+        var p=Item;
+        var name=p.Name;
+        var ext=Path.GetExtension(name);
+        if(name.Length>19 && ext.Length<=12)name=name[..Math.Min(12,name.Length-ext.Length)]+"…"+ext;
+        FileLabel.Text=name;FileLabel.ToolTip=p.Name;
+        FileSize.Text=p.Size<0&&!p.Finished?"":Config.Size(p.Size<0?p.Done:p.Size);
+        Time.Text="现在";
+        if(p.Finished){
+            bool ok=p.Error=="";
+            Progress.Visibility=Visibility.Collapsed;
+            TitleText.Text=demo?"iDrop · 预览":ok?"iDrop · 已接收":"iDrop · 未完成";
+            Description.Text=demo?"这是预览，不会保存文件":ok?$"已收到来自 {p.Sender} 的{p.Kind}":p.Error;
+            Decline.Content="关闭"; Grid.SetColumnSpan(Decline,ok&&!demo?1:3);
+            Accept.Content="在文件夹中显示";Accept.Visibility=ok&&!demo?Visibility.Visible:Visibility.Collapsed;
+            if(!scheduled){scheduled=true;_ = CloseLater();}
+        }else if(p.Decision.Task.IsCompleted){
+            Progress.Visibility=Visibility.Visible;
+            Progress.IsIndeterminate=p.Size<0;
+            Progress.Value=p.Size>0?Math.Clamp(p.Done*100.0/p.Size,0,100):0;
+            Description.Text="正在接收"+p.Kind+"  ·  "+(p.Size<0?Config.Size(p.Done):((int)Progress.Value)+"%");
+            Time.Text=p.Done>0?Config.Size((long)(p.Done/Math.Max(.15,p.Watch.Elapsed.TotalSeconds)))+"/s":"";
+            Accept.Visibility=Visibility.Collapsed;Grid.SetColumnSpan(Decline,3);Decline.Content="取消传输";
+        }else Description.Text=p.Sender+" 想与你共享"+(p.Kind=="照片"?"一张照片":p.Kind=="文件"?"一个文件":"一段"+p.Kind);
+    }
+    async Task CloseLater(){await Task.Delay(8400);if(!closed)Close();}
+    public async void Approve(object sender,RoutedEventArgs e){
+        if(Item.Finished){if(Item.Saved!="")MainWindow.Instance.OpenFolder(Item.Saved);Close();return;}
+        if(!Item.Decision.TrySetResult(true))return;
+        Render();
+        if(demo){
+            Item.Watch.Start();
+            for(int n=1;n<=32&&!closed;n++){await Task.Delay(45);Item.Done=Item.Size*n/32;Render();}
+            Item.Finished=true;Render();
+        }
+    }
+    public void Reject(object s,RoutedEventArgs e){
+        if(Item.Finished||demo||Item.Decision.TrySetResult(false)){Close();return;}
+        Item.Cancel.Cancel();
+    }
+}
+

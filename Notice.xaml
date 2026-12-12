@@ -1,0 +1,26 @@
+<Window x:Class="Luma.Notice" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="iDrop · 接收" Width="418" SizeToContent="Height" WindowStyle="None" ResizeMode="NoResize" ShowInTaskbar="False" AllowsTransparency="True" Topmost="True" ShowActivated="False" UseLayoutRounding="True" Background="Transparent" FontFamily="Segoe UI Variable Text, Microsoft YaHei UI" Foreground="#171921" FontSize="14" TextOptions.TextFormattingMode="Display">
+<Border x:Name="Sheet" CornerRadius="21" Margin="19,12,19,24" Padding="16,15,16,14" Background="#FAF7F8FC">
+<Border.Effect><DropShadowEffect BlurRadius="24" Color="#191D31" Opacity=".28" ShadowDepth="5" Direction="270"/></Border.Effect>
+<StackPanel>
+ <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="52"/><ColumnDefinition/><ColumnDefinition Width="58"/></Grid.ColumnDefinitions>
+ <Image Name="Logo" Width="44" Height="44" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,3,0,0"/>
+ <StackPanel Grid.Column="1" Margin="3,0,7,0">
+ <DockPanel><TextBlock Name="Time" Foreground="#626978" FontSize="12" DockPanel.Dock="Right" VerticalAlignment="Center"/><TextBlock Name="TitleText" FontWeight="SemiBold" FontSize="15" Text="隔空传送"/></DockPanel>
+ <TextBlock Name="Description" TextWrapping="Wrap" Margin="0,2,0,2" LineHeight="20"/>
+ <DockPanel>
+ <TextBlock Name="FileSize" DockPanel.Dock="Right" Foreground="#525D70" FontSize="12" Margin="4,0,0,0"/>
+ <TextBlock Name="FileLabel" Foreground="#525D70" FontSize="12" TextTrimming="CharacterEllipsis"/>
+ </DockPanel>
+ </StackPanel>
+ <Border Grid.Column="2" CornerRadius="11" Background="#E2E9F4" Width="56" Height="56">
+ <Grid><TextBlock Name="FileIcon" FontFamily="Segoe Fluent Icons" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="25" Foreground="#3876C7" Text="&#xE8A5;"/>
+ <Border Name="Preview" CornerRadius="11"/></Grid></Border>
+ </Grid>
+ <ProgressBar Name="Progress" Height="5" Margin="1,15,1,0" Background="#D9E3F4" Foreground="#0076F6" BorderThickness="0" Visibility="Collapsed"/>
+ <Grid Margin="0,14,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="9"/><ColumnDefinition/></Grid.ColumnDefinitions>
+ <Button Name="Decline" Height="34" Click="Reject" Content="拒绝" Background="#E2E6EF" Padding="8,4"/>
+ <Button Name="Accept" Height="34" Grid.Column="2" Click="Approve" Content="接受" Foreground="White" Background="#0768D9" Padding="8,4"/>
+ </Grid>
+</StackPanel>
+</Border></Window>

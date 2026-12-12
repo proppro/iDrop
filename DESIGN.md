@@ -1,0 +1,2 @@
+# iDrop
+A compact desktop utility in Chinese. Hand-drawn blue radio rings and a white paper plane identify the destination. Soft cool window surfaces, system text and grouped rows. Circular status indicator includes text. The non-activating top center notification shows source, name, size, one preview and two keyboard-accessible actions. On phones, center a single destination and use the bottom area for file selection. Reserve blue for active actions, red for destructive choices. Keep a calm static fallback for reduced motion.
