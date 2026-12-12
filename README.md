@@ -6,6 +6,17 @@
 
 > iDrop 通过局域网传输，iPhone 和电脑要能互相访问。文件不经公网中继。iDrop 不会出现在苹果原生「隔空投送」列表里。相关研究见 [PLAN-A.md](PLAN-A.md)。
 
+## 界面预览
+
+用 iPhone 扫描电脑上的二维码。手机显示的电脑名称和六位设备码应与电脑一致，确认后再选择文件。
+
+<p align="center">
+  <img src="docs/screenshots/windows.png" width="57%" alt="Windows 主窗口显示书房电脑的配对二维码和设备码 A7C952">
+  <img src="docs/screenshots/phone.png" width="33%" alt="手机网页已连接书房电脑，可选择照片、视频或浏览文件">
+</p>
+
+> 截图使用示例数据，手机网页按移动端尺寸展示。图中的二维码无法配对，请扫描自己电脑上显示的二维码。
+
 ## 第一次发送
 
 1. 打开 Program 文件夹里的 iDrop.exe。已运行时单击托盘里的蓝色纸飞机。
@@ -13,9 +24,24 @@
 3. 选择照片或视频，也可浏览文件。点「发送」，在电脑屏幕正上方逐个接受或拒绝。请让页面保持在前台，等待「已送达」。
 4. 点「在文件夹中显示」定位文件。默认保存至 Windows 下载文件夹内的 iDrop。右上角设置里可改保存目录或启用登录自启动。关闭主窗口只会收起到托盘，右键托盘图标可以退出。
 
+**电脑屏幕正上方的接收弹窗**会依次显示接收请求、传输进度和完成提示。
+
+<p align="center">
+  <img src="docs/screenshots/incoming.png" width="32%" alt="核对照片名称和大小后，选择拒绝或接受">
+  <img src="docs/screenshots/progress.png" width="32%" alt="正在接收照片，进度为 65%，可取消传输">
+  <img src="docs/screenshots/complete.png" width="32%" alt="照片已接收，可在文件夹中显示">
+</p>
+
 扫码网页会在该浏览器里记住配对。可收藏扫码后打开的地址，或添加到主屏幕。更换浏览器、清除网站数据、电脑换地址或重置配对后需重新扫码。请不要把二维码、配对链接或快捷指令地址转发给他人。
 
 ## 在两台电脑之间切换
+
+在 Windows 的「接收设置」里给每台电脑取名。在手机上点「切换电脑」，标有「当前」的就是这次发送的目标。
+
+<p align="center">
+  <img src="docs/screenshots/settings.png" width="55%" alt="Windows 接收设置，可修改电脑名称、保存位置和快捷指令选项">
+  <img src="docs/screenshots/switch.png" width="36%" alt="手机切换电脑面板，当前选中书房电脑，也可切换到工作电脑">
+</p>
 
 1. 把 iDrop-1.1.0-win-x64.zip 完整解压到另一台 64 位 Windows 电脑，打开 Program 文件夹里的 iDrop.exe。不要复制现有电脑的用户配置或二维码。首次启动会独立生成配对信息。
 2. 在每台电脑右上角设置「电脑名称」，比如「书房电脑」和「工作电脑」。点「完成」。这个名称只影响 iDrop，不改 Windows 电脑名。页面上也会显示 6 位设备码，重置配对时更新。
