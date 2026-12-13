@@ -22,7 +22,7 @@ $null = [IO.Directory]::CreateDirectory($licenses)
 try {
     & $Dotnet publish $csproj -c Release -r win-x64 --no-self-contained -o $program
     if ($LASTEXITCODE) { throw 'Publish failed' }
-    $expected = 'iDrop.dll','iDrop.exe','iDrop.deps.json','iDrop.runtimeconfig.json','QRCoder.dll'
+    $expected = 'iDrop.dll','iDrop.exe','iDrop.deps.json','iDrop.runtimeconfig.json','QRCoder.dll','Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll'
     if (Compare-Object $expected (Get-ChildItem -LiteralPath $program -Force).Name) {
         throw 'Check compact build contents before packaging'
     }

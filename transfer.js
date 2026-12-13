@@ -1,7 +1,6 @@
 // Used by both the page and its local encryption workers. Only the page sends data.
 const createTransfer = (() => {
   const utf8 = new TextEncoder(), decoder = new TextDecoder()
-  const block = 2 * 1024 * 1024
 
   function seal(key, bytes, context) {
     const iv = crypto.getRandomValues(new Uint8Array(12))
@@ -23,6 +22,7 @@ const createTransfer = (() => {
   const workerSource = document.currentScript.textContent
   return function createTransfer(key) {
     const native = crypto.subtle?.importKey('raw', key, 'AES-GCM', false, ['encrypt']).catch(() => null)
+    let base=""
     let source
     const workers = []
 
@@ -58,10 +58,10 @@ const createTransfer = (() => {
       return {iv, encrypted}
     }
 
-    async function request(path, {iv,encrypted}, context, signal, headers) {
+    async function request(path, {iv,encrypted}, context, signal, headers, origin=base) {
       // Blob preserves the wire format without a second JS concatenation.
       const body = new Blob([iv,encrypted])
-      const r = await fetch(path, {method:'POST',body,signal,headers,cache:'no-store'})
+      const r = await fetch(origin+path, {method:'POST',body,signal,headers,cache:'no-store',redirect:'error',credentials:'omit'})
       if (!r.ok) throw Error((await r.text()).slice(0,90) || '连接失败')
       if (path === '/cancel') return
       const reply = new Uint8Array(await r.arrayBuffer())
@@ -69,37 +69,62 @@ const createTransfer = (() => {
       return JSON.parse(decoder.decode(cipher.decrypt(reply.subarray(12))))
     }
 
-    function post(path, fields, signal) {
+    function post(path, fields, signal, origin=base) {
       const body = seal(key, utf8.encode(JSON.stringify(fields)), path)
       const nonce = Array.from(body.iv, n => n.toString(16).padStart(2,'0')).join('').toUpperCase()
-      return request(path,body,'reply/'+nonce,signal)
+      return request(path,body,'reply/'+nonce,signal,undefined,origin)
     }
 
-    async function upload(file, ticket, signal, progress) {
-      const count = Math.max(1, Math.ceil(file.size / block))
-      const width = Math.min(count, Math.max(2, Math.min(4,(navigator.hardwareConcurrency || 4)-1)))
-      const session = ticket.session
-      // A slot holds at most one pending block. Drain in index order even if
-      // different workers finish out of order, including the final short block.
-      const queue = []
-      function schedule(i) {
-        if (i >= count || signal.aborted) return
-        const slice = file.slice(i * block, (i+1) * block)
-        queue.push(prepare(slice, 'chunk/'+session+'/'+i, i % width, signal)
-          .catch(error => ({error})))
+    // Each entry (even an empty file) consumes a unique authenticated index.
+    function* blocks(files, block) {
+      let done=0, index=0, completed=0
+      for(const file of files) {
+        for(let offset=0;offset===0 || offset<file.size;offset+=block) {
+          const slice=file.slice(offset,offset+block)
+          done+=slice.size
+          if(offset+slice.size===file.size)completed++
+          yield {slice,index:index++,done,completed}
+        }
       }
-      for (let i=0; i<width; i++) schedule(i)
-      for (let i=0; i<count; i++) {
-        const body = await queue.shift()
-        if (signal.aborted) throw new DOMException('Cancelled','AbortError')
-        if (body.error) throw body.error
-        const ack = request('/chunk', body, 'ok/'+session+'/'+i, signal,
-          {'X-Transfer':session,'X-Index':String(i)})
-        schedule(i + width)
-        const {done} = await ack
-        if (done !== Math.min(file.size, (i+1)*block)) throw Error('接收进度不匹配，请重新发送')
-        progress(file.size ? Math.round(100*done/file.size) : 100)
+    }
+
+    async function upload(files, {session,block,window}, signal, progress) {
+      if(block!==2097152 || window!==2) throw Error('请刷新网页后重试')
+      const width=native?2:Math.max(2,Math.min(6,(navigator.hardwareConcurrency||4)-1))
+      const source=blocks(files,block)
+      const queue=[], pending=[]
+      const safe=promise=>promise.catch(error=>({error}))
+      function schedule() {
+        if(signal.aborted)return
+        const task=source.next().value
+        if(!task)return
+        const {slice,index}=task
+        const context='chunk/'+session+'/'+index
+        queue.push({task,ready:safe(prepare(slice,context,index%width,signal))})
       }
+      async function confirm() {
+        const {task,ack}=pending.shift()
+        const reply=await ack
+        if(signal.aborted)throw new DOMException('Cancelled','AbortError')
+        if(reply.error)throw reply.error
+        if(reply.done!==task.done || reply.completed!==task.completed)
+          throw Error('接收进度不匹配，请重新发送')
+        progress(reply)
+      }
+      for(let i=0;i<width;i++)schedule()
+      while(queue.length) {
+        if(pending.length===window)await confirm()
+        const {task,ready}=queue.shift()
+        const body=await ready
+        if(signal.aborted)throw new DOMException('Cancelled','AbortError')
+        if(body.error)throw body.error
+        const ack=safe(request('/chunk',body,'ok/'+session+'/'+task.index,signal,
+          {'X-Transfer':session,'X-Index':String(task.index)}))
+        pending.push({task,ack})
+        schedule()
+      }
+      while(pending.length)await confirm()
+      if(signal.aborted)throw new DOMException('Cancelled','AbortError')
     }
 
     function dispose() {
@@ -108,6 +133,6 @@ const createTransfer = (() => {
       if (source) URL.revokeObjectURL(source)
       source = null
     }
-    return {post,upload,dispose}
+    return {post,upload,dispose,select:origin=>{base=origin}}
   }
 })()

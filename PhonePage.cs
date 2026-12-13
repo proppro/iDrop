@@ -21,6 +21,7 @@ internal static class PhonePage {
     private static readonly Representation Plain = new(Encoding.UTF8.GetBytes(
         Resource("phone.html")
             .Replace("/*CIPHER*/", Resource("cipher.js"))
+            .Replace("/*ROUTES*/", Resource("routes.js"))
             .Replace("/*TRANSFER*/", Resource("transfer.js"))
             .Replace("/*QR_READER*/", Resource("qr-reader.js"))));
     private static readonly Lazy<Representation> Compressed = new(() => {

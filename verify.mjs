@@ -130,3 +130,40 @@ await chunk(again.session,0,Buffer.of(42))
 assert.deepEqual(await readFile(join(dest,stamp+'-again.bin')),Buffer.of(42))
 console.log('PASS empty file, size checks, out-of-order, tamper retry, chunked HTTP, slow cancellation and recovery')
 
+
+// A single approval binds all names and sizes. The second slot may arrive
+// early, but must never be written to the preceding file.
+const manifest=[
+ {name:stamp+'-keep.HEIC',size:piece.length},
+ {name:stamp+'-stop.mov',size:piece.length+1}
+]
+await post('/offer',{files:[]},413)
+await post('/offer',{files:[manifest[0],{name:'bad',size:-1}]},413)
+await post('/offer',{files:Array(1001).fill(manifest[0])},413)
+const batch=await post('/offer',{files:manifest})
+assert.equal(batch.window,2)
+await chunk(batch.session,2,piece,409)
+await chunk(batch.session,0,piece)
+await chunk(batch.session,0,piece,409)
+await chunk(batch.session,1,piece)
+await post('/cancel',batch)
+for(let i=0;i<100 && (await readdir(dest)).some(n=>n.endsWith('.partial'));i++)
+ await new Promise(r=>setTimeout(r,20))
+assert.deepEqual(await readFile(join(dest,manifest[0].name)),piece)
+assert(!(await readdir(dest)).some(n=>n.endsWith('.partial')||n===manifest[1].name))
+const dup=stamp+'-copy.mp4'
+const zeros=await post('/offer',{files:[{name:dup,size:0},{name:dup,size:1}]})
+async function sendEntry(index,bytes){
+ const body=seal(bytes,'chunk/'+zeros.session+'/'+index)
+ const reply=await fetch(base+'/chunk',{method:'POST',headers:{'X-Transfer':zeros.session,'X-Index':String(index)},body})
+ assert.equal(reply.status,200)
+ const data=unseal(Buffer.from(await reply.arrayBuffer()),'ok/'+zeros.session+'/'+index)
+ assert.deepEqual(data,{done:index,completed:index+1})
+}
+const early=sendEntry(1,Buffer.of(123))
+await new Promise(r=>setTimeout(r,50))
+await Promise.all([early,sendEntry(0,Buffer.alloc(0))])
+assert.equal((await readFile(join(dest,dup))).length,0)
+assert.deepEqual(await readFile(join(dest,dup.replace('.mp4',' (1).mp4'))),Buffer.of(123))
+await chunk(zeros.session,2,Buffer.of(1),410)
+console.log('PASS approved batch scope, cancel preserves complete files, duplicate names, empty and out-of-order files')

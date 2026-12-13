@@ -23,6 +23,7 @@ static class Entry {
     static void Main(string[] args){
 #if DEBUG
         Config.Testing=args.Contains("--qa");
+        Config.Dual=Config.Testing && args.Contains("--dual");
         Config.Peer=Config.Testing && args.Contains("--peer");
 #endif
         var suffix=Config.Testing?(Config.Peer?".Peer":".Test"):"";
@@ -43,27 +44,51 @@ public partial class MainWindow:Window {
     readonly Forms.NotifyIcon tray;
     readonly Config config;
     readonly Receiver service;
+    readonly SmartHotspot smart;
+    bool showingWifi;
+    string currentQr="";
+    Forms.ToolStripMenuItem ipItem=null!;
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(5)};
     Notice? banner;
     bool exiting,restarting,online;
     DateTime last;
     readonly string[] flags;
-    Forms.ToolStripMenuItem pauseItem;
+    Forms.ToolStripMenuItem pauseItem,hotspotItem;
     public static BitmapSource LogoArt=null!;
     public MainWindow(string[] args){
         Instance=this;flags=args;
         config=Config.Load();
         if(Config.Testing)config.Shortcut=true;
+        if(!Config.Testing && args.Contains("--enable-smart")){config.Smart=true;config.Save();}
+        smart=new SmartHotspot(config);
         service=new Receiver(config,p=>Dispatcher.BeginInvoke(()=>ShowParcel(p)));
-        service.Paired=()=>Dispatcher.BeginInvoke(()=>{last=DateTime.Now;Refresh();});
+        service.Paired=()=>Dispatcher.BeginInvoke(async ()=>{
+            last=DateTime.Now;
+            if(!showingWifi)Refresh();
+            await PrepareHotspot();
+        });
         InitializeComponent();
         Resources[typeof(Button)]=Resources["button"];
         LogoArt=Logo();Brand.Source=Icon=LogoArt;
         UpdateName();
+        SmartSwitch.IsChecked=config.Smart;
         StartLogin.IsChecked=Config.Startup;Shortcut.IsChecked=config.Shortcut;
         FolderName.Text=config.Folder;
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 iDrop",null,(_,_)=>Reveal());
+        ipItem=(Forms.ToolStripMenuItem)menu.Items.Add("用 IP 地址配对",null,(_,_)=>{
+            showingWifi=false;
+            service.UseIp=!service.UseIp;
+            service.UseHotspot=false;
+            Refresh(true);Reveal();SetView(false);
+        });
+        ipItem.Visible=false;
+        hotspotItem=(Forms.ToolStripMenuItem)menu.Items.Add("热点配对",null,(_,_)=>{
+            showingWifi=false;service.UseIp=false;
+            service.UseHotspot=!service.UseHotspot;
+            Refresh(true);Reveal();SetView(false);
+        });
+        hotspotItem.Visible=false;
         menu.Items.Add("接收文件夹",null,(_,_)=>OpenFolder());
         menu.Items.Add("预览接收弹窗",null,(_,_)=>Demo(this,new RoutedEventArgs()));
         menu.Items.Add("设置",null,(_,_)=>{Reveal();SetView(true);});
@@ -78,8 +103,12 @@ public partial class MainWindow:Window {
             if(!flags.Contains("--tray"))Reveal();
             await Listen();
             if(Config.Testing) File.WriteAllText(Path.Combine(Config.Root,"local-test-link"),service.Link);
+            _=PrepareHotspot();
             timer.Tick+=async (_,_)=>{
-                if(!exiting&&!restarting && service.Current==null && (!online||!Equals(service.Address,Config.Address())))await Listen();
+                if(exiting||restarting)return;
+                if(service.Current==null)await smart.CheckInternet();
+                if(exiting)return;
+                if(!exiting&&!restarting && service.Current==null && (!online||!Equals(service.Address,Config.Address())||!Equals(service.Hotspot,Config.Hotspot())))await Listen();
                 else if(online)Refresh();
             };timer.Start();
             if(flags.Contains("--demo"))Demo(this,new RoutedEventArgs());
@@ -93,38 +122,77 @@ public partial class MainWindow:Window {
         finally{restarting=false;}
         Refresh(true);
     }
+    async Task PrepareHotspot(bool manual=false){
+        if(exiting || !online || service.Paused || !config.Smart || smart.Busy || service.Current!=null || Config.Testing)return;
+        await smart.Ensure(manual);
+        if(exiting)return;
+        if(service.Current==null && !restarting && !Equals(service.Hotspot,Config.Hotspot()))await Listen();
+        else Refresh();
+    }
+    async void SmartClick(object sender,RoutedEventArgs e){
+        if(service.Current!=null || smart.Busy){
+            SmartSwitch.IsChecked=config.Smart;
+            MessageBox.Show("请在当前操作结束后再切换。","iDrop");return;
+        }
+        config.Smart=SmartSwitch.IsChecked==true;config.Save();
+        showingWifi=false;
+        if(config.Smart)await PrepareHotspot(true);
+        else await smart.Stop();
+        Refresh(true);
+    }
+    async void ShowWifi(object sender,RoutedEventArgs e){
+        if(!showingWifi && !smart.Active)await PrepareHotspot(true);
+        showingWifi=!showingWifi && smart.Active;
+        Refresh(true);
+    }
     void Refresh(bool update=false){
-        bool ok=online&&(service.Address!=null||Config.Testing)&&!service.Paused;
-        if(ok&&(update||QR.Source==null)){
-            using var data=QRCodeGenerator.GenerateQrCode(service.Link,QRCodeGenerator.ECCLevel.M);
+        bool active=smart.Active;
+        service.Managed=active;
+        if(!active || !config.Smart || service.Paused)showingWifi=false;
+        ipItem.Visible=service.HasName && service.Address!=null;
+        ipItem.Checked=service.UseIp;
+        SmartSwitch.IsEnabled=!smart.Busy;
+        hotspotItem.Visible=online&&service.Hotspot!=null&&service.Address!=null;
+        hotspotItem.Checked=service.UseHotspot;
+        bool ok=online&&(service.Address!=null||service.Hotspot!=null||Config.Testing)&&!service.Paused;
+        string next=showingWifi?"wifi":service.Link;
+        if(ok&&(update||QR.Source==null||currentQr!=next)){
+            string payload=showingWifi?$"WIFI:T:WPA;S:{config.Ssid};P:{config.WifiPassword};;":service.Link;
+            using var data=QRCodeGenerator.GenerateQrCode(payload,QRCodeGenerator.ECCLevel.M);
             using var code=new PngByteQRCode(data);
             QR.Source=ImageOf(code.GetGraphic(6));
+            currentQr=next;
         }
         if(!ok)QR.Source=null;
+        WifiBtn.Visibility=ok && config.Smart && (active||service.Hotspot==null)?Visibility.Visible:Visibility.Collapsed;
+        WifiBtn.Content=showingWifi?"返回配对码":active?"连接高速热点":smart.Busy?"正在准备热点…":"开启高速热点";
+        WifiBtn.IsEnabled=!smart.Busy;
         var paired=(DateTime.Now-last).TotalSeconds<60;
-        State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":paired?"手机已配对":"准备接收";
+        State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":showingWifi?config.Ssid:service.UseHotspot?"热点配对":paired?"手机已配对":"准备接收";
         Light.Fill=new SolidColorBrush(ok?Color.FromRgb(30,174,89):Color.FromRgb(222,144,40));
         tray.Text="iDrop · "+config.DisplayName+" · "+State.Text;
-        Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":!service.Paused&&!ok?"请连接 Wi-Fi 或有线网络。":"";
+        Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":!service.Paused&&!ok?"请连接 Wi-Fi 或有线网络。":config.Smart&&!active?smart.Problem:"";
         Hint.Visibility=Hint.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
-        CodeLabel.Visibility=CodeDivider.Visibility=ok?Visibility.Visible:Visibility.Collapsed;
+        CodeLabel.Visibility=CodeDivider.Visibility=ok&&!showingWifi?Visibility.Visible:Visibility.Collapsed;
         AddressBtn.IsEnabled=ok;
         pauseItem.Text=service.Paused?"恢复接收":"暂停接收";
         PauseBtn.Visibility=service.Paused?Visibility.Visible:Visibility.Collapsed;
         QRBox.Visibility=ok?Visibility.Visible:Visibility.Collapsed;
         Brand.VerticalAlignment=ok?VerticalAlignment.Bottom:VerticalAlignment.Center;
     }
-    public void Reveal(){Show();WindowState=WindowState.Normal;Activate();}
+    public void Reveal(){Show();WindowState=WindowState.Normal;Activate();_=PrepareHotspot();}
     async Task Exit(){
         if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
-        exiting=true;timer.Stop();service.Paused=true;tray.Visible=false;await service.Stop();Application.Current.Shutdown();
+        exiting=true;timer.Stop();service.Paused=true;tray.Visible=false;
+        while(smart.Busy)await Task.Delay(100);
+        await smart.Stop();await service.Stop();Application.Current.Shutdown();
     }
     void MoveWindow(object s,MouseButtonEventArgs e){if(e.ChangedButton==MouseButton.Left&&e.LeftButton==MouseButtonState.Pressed)DragMove();}
     void MinMe(object s,RoutedEventArgs e)=>WindowState=WindowState.Minimized;
     void HideMe(object s,RoutedEventArgs e)=>Hide();
     void ShowFolder(object s,RoutedEventArgs e)=>OpenFolder();
-    public void OpenFolder(string? target=null){
-        try{var dir=target==null?config.Folder:Path.GetDirectoryName(target)!;
+    public void OpenFolder(string? target=null,string? folder=null){
+        try{var dir=target==null?folder??config.Folder:Path.GetDirectoryName(target)!;
             Directory.CreateDirectory(dir); Process.Start(new ProcessStartInfo("explorer.exe",target==null?"\""+dir+"\"":"/select,\""+target+"\""){UseShellExecute=true});}
         catch{MessageBox.Show("无法打开文件夹，请在设置中更改保存位置。","iDrop");}
     }
@@ -159,13 +227,18 @@ public partial class MainWindow:Window {
     void Pause(object s,RoutedEventArgs e){
         if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
         service.Paused=!service.Paused;last=default;Refresh(true);
+        if(!service.Paused)_=PrepareHotspot();
     }
     void LoginClick(object s,RoutedEventArgs e){try{Config.Startup=StartLogin.IsChecked==true;}catch{StartLogin.IsChecked=Config.Startup;MessageBox.Show("无法修改启动项。");}}
     void ShortcutClick(object s,RoutedEventArgs e){config.Shortcut=Shortcut.IsChecked==true;config.Save();}
-    void Repair(object s,RoutedEventArgs e){
+    async void Repair(object s,RoutedEventArgs e){
+        if(smart.Busy)return;
         if(service.Current!=null){MessageBox.Show("传输期间不能重置配对。");return;}
         if(MessageBox.Show("所有手机需重新扫码，旧快捷指令地址也会失效。","重置配对？",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
-        config.Reset();last=default;SetView(false);Refresh(true);
+        await smart.Stop();
+        if(smart.Active)return;
+        config.Reset();showingWifi=false;service.UpdateName();last=default;SetView(false);Refresh(true);
+        await PrepareHotspot(true);
     }
     void Choose(object s,RoutedEventArgs e){
         var dlg=new Microsoft.Win32.OpenFolderDialog{Title="选择接收文件夹",InitialDirectory=config.Folder};
@@ -183,6 +256,20 @@ public partial class MainWindow:Window {
         banner.Closed+=(s,_)=>{if(s==banner)banner=null;};
         banner.Show();banner.Render();
         if(!demo)System.Media.SystemSounds.Asterisk.Play();
+#if DEBUG
+        if(Config.Testing && p.Multiple && !demo){
+            File.AppendAllText(Path.Combine(Config.Root,"batch-log.txt"),p.Files.Length+"\n");
+            if(flags.Contains("--snap-batch") && p.Files.Length==100){
+                var visible=banner;
+                _=Dispatcher.InvokeAsync(async ()=>{
+                    await Task.Delay(300);
+                    if(visible.IsVisible)Snap(visible,"batch-request");
+                    await Task.Delay(310);
+                    if(visible.IsVisible)Snap(visible,"batch-progress");
+                });
+            }
+        }
+#endif
         if(Config.Testing&&flags.Contains("--auto")&&!demo){
             var b=banner;
             _=Dispatcher.InvokeAsync(async ()=>{await Task.Delay(350);if(b.IsVisible){if(p.Name.StartsWith("reject"))b.Reject(b,new RoutedEventArgs());else b.Approve(b,new RoutedEventArgs());}});
@@ -256,32 +343,34 @@ public partial class Notice:Window {
     public void Render(){
         if(closed)return;
         var p=Item;
-        var name=p.Name;
+        var name=p.Caption;
         var ext=Path.GetExtension(name);
-        if(name.Length>19 && ext.Length<=12)name=name[..Math.Min(12,name.Length-ext.Length)]+"…"+ext;
-        FileLabel.Text=name;FileLabel.ToolTip=p.Name;
+        if(!p.Multiple && name.Length>19 && ext.Length<=12)name=name[..Math.Min(12,name.Length-ext.Length)]+"…"+ext;
+        FileLabel.Text=name;FileLabel.ToolTip=p.Multiple?string.Join(Environment.NewLine,p.Files.Take(12).Select(f=>f.Name))+
+            (p.Files.Length>12?$"\n…共 {p.Files.Length} 个文件":""):p.Name;
         FileSize.Text=p.Size<0&&!p.Finished?"":Config.Size(p.Size<0?p.Done:p.Size);
         Time.Text="";
         if(p.Finished){
             bool ok=p.Error=="";
             Progress.Visibility=Visibility.Collapsed;
             TitleText.Text=demo?"iDrop · 预览":ok?"iDrop · 已接收":"iDrop · 未完成";
-            Description.Text=demo?"这是预览，不会保存文件":ok?$"来自 {p.Sender}":p.Error;
+            Description.Text=demo?"这是预览，不会保存文件":ok?$"来自 {p.Sender}":p.Multiple&&p.Completed>0?$"已保存 {p.Completed} / {p.Files.Length} 个文件":p.Error;
             Decline.Content="关闭"; Grid.SetColumnSpan(Decline,ok&&!demo?1:3);
             Accept.Content="显示文件";Accept.Visibility=ok&&!demo?Visibility.Visible:Visibility.Collapsed;
             if(!scheduled){scheduled=true;_ = CloseLater();}
         }else if(p.Decision.Task.IsCompleted){
             Progress.Visibility=Visibility.Visible;
             Progress.IsIndeterminate=p.Size<0;
-            Progress.Value=p.Size>0?Math.Clamp(p.Done*100.0/p.Size,0,100):0;
-            Description.Text="正在接收"+p.Kind+"  ·  "+(p.Size<0?Config.Size(p.Done):((int)Progress.Value)+"%");
+            Progress.Value=p.Size>0?Math.Clamp(p.Done*100.0/p.Size,0,p.Multiple?99:100):
+                p.Multiple?100.0*p.Completed/p.Files.Length:0;
+            Description.Text=p.Multiple?$"正在接收 {Math.Min(p.Completed+1,p.Files.Length)} / {p.Files.Length}  ·  {(int)Progress.Value}%":"正在接收"+p.Kind+"  ·  "+(p.Size<0?Config.Size(p.Done):((int)Progress.Value)+"%");
             Time.Text=p.Done>0?Config.Size((long)(p.Done/Math.Max(.15,p.Watch.Elapsed.TotalSeconds)))+"/s":"";
             Accept.Visibility=Visibility.Collapsed;Grid.SetColumnSpan(Decline,3);Decline.Content="取消传输";
-        }else Description.Text="接收"+p.Kind+"？";
+        }else Description.Text=p.Multiple?"接收这些文件？":"接收"+p.Kind+"？";
     }
     async Task CloseLater(){await Task.Delay(8400);if(!closed)Close();}
     public async void Approve(object sender,RoutedEventArgs e){
-        if(Item.Finished){if(Item.Saved!="")MainWindow.Instance.OpenFolder(Item.Saved);Close();return;}
+        if(Item.Finished){if(Item.Saved!="")MainWindow.Instance.OpenFolder(Item.Multiple?null:Item.Saved,Item.Folder);Close();return;}
         if(!Item.Decision.TrySetResult(true))return;
         Render();
         if(demo){

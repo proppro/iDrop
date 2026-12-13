@@ -22,7 +22,7 @@ assert(Number.isInteger(count) && count >= 1 && count <= 2048)
 async function build() {
   for (const name of ['Paths.cs','Receiver.cs','phone.html','cipher.js','qr-reader.js'])
     await copyFile(join(src,name),join(root,name))
-  for(const file of ['PhonePage.cs','transfer.js','IncomingFile.cs']){
+  for(const file of ['LocalName.cs','routes.js','PhonePage.cs','transfer.js','IncomingFile.cs']){
     try { await copyFile(join(src,file),join(root,file)) }
     catch(e) { if(e.code!=='ENOENT')throw e }
   }

@@ -26,41 +26,76 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
     public volatile bool Paused;
     public volatile Parcel? Current;
     public Action? Paired;
+    public volatile bool Managed;
     public IPAddress? Address;
-    public string Local=>"http://"+(Address??IPAddress.Loopback)+":"+Config.Port;
-    public string Link=>Local+"/#"+config.Secret+"&code="+config.Code;
+    public IPAddress? Hotspot;
+    public bool UseHotspot,UseIp;
+    LocalName? resolver;
+    public bool HasName=>resolver?.Ready==true;
+    string HostName=>config.LocalName+":"+Config.Port;
+    string? Endpoint(IPAddress? ip)=>ip==null?null:ip+":"+Config.Port;
+    string? Lan=>Endpoint(Config.Testing?IPAddress.Loopback:Address);
+    string? Direct=>Endpoint(Hotspot);
+    string? LastLan;
+    public void UpdateName(){
+        resolver?.Dispose();
+        if(!Config.Testing)resolver=new LocalName(config.LocalName,Address,Hotspot);
+        var routes=new[]{Lan,Direct,HasName?HostName:null,Config.Testing?null:"192.168.137.1:49182"};
+        allowedConnections=string.Join(" ",routes.Where(x=>x!=null).Distinct().Select(x=>"http://"+x));
+    }
+    public string Local=>"http://"+((UseHotspot?Hotspot:null)??Address??IPAddress.Loopback)+":"+Config.Port;
+    public string Link=>(HasName&&!UseIp&&!UseHotspot?"http://"+HostName:Local)+"/#"+config.Secret+"&code="+config.Code;
     readonly SemaphoreSlim gate=new(1);
     readonly SemaphoreSlim writing=new(1);
-    // Only the active file holds a strong reference. A weak reference allows
-    // the next file in a batch to reuse the arrays without pinning idle memory.
-    // The writing gate covers read, authentication, disk I/O and plaintext wipe.
-    sealed class ChunkBuffers(int size){
-        public readonly byte[] Encrypted=new byte[size+Overhead+1];
-        public readonly byte[] Plain=new byte[size];
+    // Two independent reads can overlap. Only the next authenticated block can
+    // write, advance the approved manifest or publish a completed file.
+    sealed class Slot {
+        public bool Busy;
+        public byte[] Encrypted=[], Plain=[];
+        public void Reserve(int size){
+            if(Encrypted.Length>=size+Overhead+1)return;
+            size=(int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Math.Max(size,4096));
+            Encrypted=new byte[size+Overhead+1];
+            Plain=new byte[size];
+        }
     }
-    ChunkBuffers? buffers;
-    WeakReference<ChunkBuffers>? previous;
-    ChunkBuffers GetBuffers(int capacity){
-        if(buffers!=null && buffers.Plain.Length>=capacity)return buffers;
-        if(previous!=null && previous.TryGetTarget(out var cached) && cached.Plain.Length>=capacity)
-            return buffers=cached;
-        buffers=new ChunkBuffers(capacity);
-        previous=new WeakReference<ChunkBuffers>(buffers);
-        return buffers;
+    sealed class Upload(Slot[] slots) {
+        public readonly Slot[] Slots=slots;
+        public int Next;
+        public long Offset;
+        public TaskCompletionSource? Waiting;
     }
+    Upload? upload;
+    WeakReference<Slot[]>? previous;
+    Upload NewUpload(){
+        // A cancelled network read can outlive its session. Never lend out
+        // either buffer until both handlers have finished wiping plaintext.
+        if(previous!=null && previous.TryGetTarget(out var slots) &&
+            !Volatile.Read(ref slots[0].Busy) && !Volatile.Read(ref slots[1].Busy))
+            return new Upload(slots);
+        var fresh=new Upload([new(),new()]);
+        previous=new WeakReference<Slot[]>(fresh.Slots);
+        return fresh;
+    }
+    string allowedConnections="";
     readonly Queue<string> seen=new();
     readonly Dictionary<string,Queue<DateTime>> requests=new();
-    string id="";
+    volatile string id="";
     IncomingFile? file;
-    int next;
+
     public async Task Start(){
         var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions{Args=[],ContentRootPath=AppContext.BaseDirectory});
         builder.Logging.ClearProviders();
+        var oldLan=Lan;
         Address=Config.Address();
+        if(oldLan!=null && oldLan!=Lan)LastLan=oldLan;
+        Hotspot=Config.Hotspot();
+        UseHotspot=Hotspot!=null&&(UseHotspot||Address==null);
         builder.WebHost.ConfigureKestrel(k=>{
             k.AddServerHeader=false;
             k.Listen(IPAddress.Loopback,Config.Port);
             if(Address!=null)k.Listen(Address,Config.Port);
+            if(Hotspot!=null&&!Hotspot.Equals(Address))k.Listen(Hotspot,Config.Port);
             k.Limits.MaxRequestBodySize=Limit+1048576;
             k.Limits.MaxConcurrentConnections=18;
             k.Limits.RequestHeadersTimeout=TimeSpan.FromSeconds(10);
@@ -69,8 +104,10 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         server=builder.Build();
         server.Run(Dispatch);
         await server.StartAsync();
+        UpdateName();
     }
     public async Task Stop(){
+        resolver?.Dispose();resolver=null;
         var s=server;
         if(s!=null){server=null; using var timeout=new CancellationTokenSource(2500);try{await s.StopAsync(timeout.Token);}catch{}await s.DisposeAsync();}
     }
@@ -96,7 +133,7 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         aes.Decrypt(b[..12],b[12..^16],b[^16..],data,Encoding.UTF8.GetBytes(context));
     }
     async ValueTask<(byte[] Clear,string Nonce)> ReadMessage(HttpRequest r,string route){
-        const int limit=90000;
+        int limit=route switch{"/offer"=>1024*1024,"/probe"=>192*1024,_=>90000};
         if(r.ContentLength>limit)throw new BadRequest();
         int capacity=(int)(r.ContentLength??limit)+1;
         var body=ArrayPool<byte>.Shared.Rent(capacity);
@@ -132,15 +169,39 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
             q.Enqueue(now);return true;
         }
     }
+    // Only permit encrypted operations across the receiver's own interfaces.
+    // The optional Shortcut URL is never made available to cross-origin calls.
+    bool ValidateOrigin(HttpContext c,string route){
+        var r=c.Request;
+        string host=r.Host.Value;
+        if(host!=Endpoint(c.Connection.LocalIpAddress) && !(HasName && host==HostName))return false;
+        var origin=r.Headers.Origin.ToString();
+        if(origin=="" || origin=="http://"+host)return true;
+        if(route is not ("/hello" or "/offer" or "/probe" or "/chunk" or "/cancel"))return false;
+        if(!origin.StartsWith("http://",StringComparison.Ordinal))return false;
+        var source=origin[7..];
+        if(source.Length==0 || (source!=HostName && source!=Lan && source!=Direct && source!=LastLan &&
+            !(source=="192.168.137.1:49182" && !Config.Testing)))return false;
+        c.Response.Headers.AccessControlAllowOrigin=origin;
+        c.Response.Headers.Vary="Origin";
+        return true;
+    }
     async Task Dispatch(HttpContext c){
         var r=c.Request; var route=r.Path.Value??"";
         c.Response.Headers.CacheControl="no-store";
         c.Response.Headers["X-Content-Type-Options"]="nosniff";
         c.Response.Headers["Referrer-Policy"]="no-referrer";
-        c.Response.Headers["Content-Security-Policy"]="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'self'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        if(route=="/")
+            c.Response.Headers["Content-Security-Policy"]=$"default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'self' {allowedConnections}; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         try{
-            if(r.Host.Value!=$"{c.Connection.LocalIpAddress}:{Config.Port}" || (r.Headers.Origin.Count>0 && r.Headers.Origin!="http://"+r.Host)){
-                await Fail(c,403,"请扫描电脑上的二维码"); return;
+            if(!ValidateOrigin(c,route)){
+                await Fail(c,403,"请扫描电脑上的二维码");return;
+            }
+            if(r.Method=="OPTIONS" && route is "/chunk" or "/offer" or "/hello" or "/cancel" or "/probe"){
+                c.Response.Headers.AccessControlAllowMethods="POST";
+                c.Response.Headers.AccessControlAllowHeaders="X-Transfer, X-Index, Content-Type";
+                c.Response.Headers.AccessControlMaxAge="300";
+                c.Response.StatusCode=204;return;
             }
             if(r.Method=="GET" && route=="/"){await PhonePage.Send(c);return;}
             if(r.Method!="POST"){await Fail(c,404,"");return;}
@@ -160,15 +221,31 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
             var aad="reply/"+nonce;
             switch(route){
                 case "/hello":
-                    Paired?.Invoke();
-                    await c.Response.Body.WriteAsync(Seal(new{pc=config.DisplayName, code=config.Code, shortcut=config.Shortcut?Local+"/s/"+config.Ticket:""},aad));break;
+                    if(!obj.TryGetProperty("quiet",out _))Paired?.Invoke();
+                    bool sameOrigin=r.Headers.Origin.Count==0 || r.Headers.Origin=="http://"+r.Host.Value;
+                    await c.Response.Body.WriteAsync(Seal(new{
+                        pc=config.DisplayName,code=config.Code,
+                        shortcut=config.Shortcut&&sameOrigin?"http://"+r.Host.Value+"/s/"+config.Ticket:"",
+                        lan=Lan,direct=Direct,here=Endpoint(c.Connection.LocalIpAddress),
+                        smart=config.Smart,ssid=Managed?config.Ssid:null,stable=HasName?HostName:null
+                    },aad));break;
+                case "/probe":
+                    await c.Response.Body.WriteAsync(Seal(new{code=config.Code,bytes=clear.Length},aad));break;
                 case "/offer":
-                    var p=new Parcel{Web=true, Sender="iPhone",Name=Config.SafeName(obj.GetProperty("name").GetString()),Size=obj.GetProperty("size").GetInt64()};
-                    if(p.Size<0||p.Size>Limit){await Fail(c,413,"每个文件最大 4 GB");return;}
+                    var modern=obj.TryGetProperty("files",out var list);
+                    if(modern && (list.ValueKind!=JsonValueKind.Array || list.GetArrayLength() is <1 or >1000)){
+                        await Fail(c,413,"每批请选择 1 至 1000 个文件");return;
+                    }
+                    static Parcel.Entry ParseFile(JsonElement item)=>
+                        new(Config.SafeName(item.GetProperty("name").GetString()),item.GetProperty("size").GetInt64());
+                    Parcel.Entry[] files=modern?list.EnumerateArray().Select(ParseFile).ToArray():[ParseFile(obj)];
+                    if(files.Any(f=>f.Size<0||f.Size>Limit)){await Fail(c,413,"每个文件最大 4 GB");return;}
+                    var p=new Parcel{Web=true,Sender="iPhone",Name=files[0].Name,Size=files.Sum(f=>f.Size),
+                        Files=files,Summary=Parcel.Describe(files),Window=modern?2:1};
                     if(obj.TryGetProperty("thumb",out var th)&& th.GetString() is string pic && pic.Length is >12 and <74000)p.Image=Convert.FromBase64String(pic);
                     if(!await Begin(c,p))return;
-                    try{await c.Response.Body.WriteAsync(Seal(new{session=id},aad));}
-                    catch{Finish(p,"连接中断");throw;}
+                    try{await c.Response.Body.WriteAsync(Seal(new{session=id,block=Block,window=p.Window},aad));}
+                    catch{p.Cancel.Cancel();throw;}
                     break;
                 case "/cancel":
                     if(Current is {Web:true} current && id!="" && obj.GetProperty("session").GetString()==id)current.Cancel.Cancel();
@@ -190,8 +267,9 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
             var ok=await p.Decision.Task.WaitAsync(p.Cancel.Token);
             if(!ok){Finish(p,"已拒绝",false);await Fail(c,409,"电脑已拒绝");return false;}
             p.Cancel.Token.ThrowIfCancellationRequested();
-            file=new IncomingFile(config.Folder,p.Size);
-            next=0;
+            p.Folder=config.Folder;
+            file=new IncomingFile(p.Folder,p.Size);
+            if(p.Web)upload=NewUpload();
             id=Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             p.Watch.Start();
             p.Cancel.CancelAfter(65000);
@@ -212,13 +290,14 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         p.Cancel.CancelAfter(Timeout.Infinite);
         p.Watch.Stop();
         file?.Dispose();file=null;
-        buffers=null;
+        upload?.Waiting?.TrySetCanceled();
+        upload=null;
         id=""; Current=null;
         gate.Release();
         if(show)notify(p);
     }
     async Task Write(Parcel p,ReadOnlyMemory<byte> data){
-        if(p.Done+data.Length>Limit)throw new BadRequest();
+        if(!p.Web && p.Done+data.Length>Limit)throw new BadRequest();
         await file!.WriteAsync(data,p.Cancel.Token);
         p.Done+=data.Length; p.Cancel.CancelAfter(65000);
         if(p.Watch.ElapsedMilliseconds-p.Reported>=90){p.Reported=p.Watch.ElapsedMilliseconds;notify(p);}
@@ -228,32 +307,73 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         p.Name=Path.GetFileName(p.Saved);
         Finish(p);
     }
+    async Task SaveBlock(Parcel p,Upload state,ReadOnlyMemory<byte> bytes){
+        var entry=p.Files[p.Completed];
+        if(bytes.Length!=Math.Min(Block,entry.Size-state.Offset))throw new BadRequest();
+        await Write(p,bytes);
+        state.Offset+=bytes.Length;
+        if(state.Offset==entry.Size){
+            p.Saved=await file!.Commit(entry.Name,p.Cancel.Token);
+            p.Completed++;
+            state.Offset=0;
+            if(p.Completed==p.Files.Length){
+                p.Name=Path.GetFileName(p.Saved);
+                Finish(p);
+                return;
+            }
+            file.Dispose();
+            file=new IncomingFile(p.Folder,p.Files[p.Completed].Size);
+        }
+        state.Next++;
+        state.Waiting?.TrySetResult();
+        state.Waiting=null;
+    }
     async Task Chunk(HttpContext c){
         var session=c.Request.Headers["X-Transfer"].ToString();
-        if(session=="" || session!=id || !int.TryParse(c.Request.Headers["X-Index"],out int index)){await Fail(c,410,"传输已取消或过期");return;}
+        if(session=="" || session!=id || !int.TryParse(c.Request.Headers["X-Index"],out int index)){
+            await Fail(c,410,"传输已取消或过期");return;
+        }
+        Parcel p;
+        Upload state;
+        Slot slot;
+        Task turn;
         await writing.WaitAsync(c.RequestAborted);
         try{
-            if(Current is not {Web:true} p || session!=id || index!=next){await Fail(c,409,"请重新发送");return;}
-            int expected=(int)Math.Min(Block,p.Size-p.Done);
-            // Authenticate a malformed length before ending the transfer. An
-            // untrusted Content-Length must neither cancel it nor grow it past Block.
+            if(Current is not {Web:true} active || upload==null || session!=id ||
+                index<upload.Next || index>=upload.Next+active.Window || Volatile.Read(ref upload.Slots[index%2].Busy)){
+                await Fail(c,409,"请重新发送");return;
+            }
+            p=active;
+            state=upload;
+            slot=state.Slots[index%2];
+            Volatile.Write(ref slot.Busy,true);
+            turn=index==state.Next?Task.CompletedTask:
+                (state.Waiting??=new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+        }finally{writing.Release();}
+        long done;
+        int completed;
+        try{
+            using var stop=CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted,p.Cancel.Token);
             long length=c.Request.ContentLength??(Block+Overhead);
             if(length>Block+Overhead || length<Overhead)throw new BadRequest();
-            int capacity=Math.Max(expected,(int)length-Overhead);
-            var scratch=GetBuffers(capacity);
-            using var stop=CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted,p.Cancel.Token);
-            int n=await ReadBounded(c.Request,scratch.Encrypted,stop.Token);
+            slot.Reserve((int)length-Overhead);
+            int n=await ReadBounded(c.Request,slot.Encrypted.AsMemory(0,(int)length+1),stop.Token);
             if(n<Overhead)throw new BadRequest();
             int size=n-Overhead;
-            Open(scratch.Encrypted.AsSpan(0,n),scratch.Plain.AsSpan(0,size),"chunk/"+session+"/"+index);
+            Open(slot.Encrypted.AsSpan(0,n),slot.Plain.AsSpan(0,size),"chunk/"+session+"/"+index);
             try{
-                if(size!=expected){Finish(p,"长度不匹配");throw new BadRequest();}
-                await Write(p,scratch.Plain.AsMemory(0,size));next++;
-                if(p.Done==p.Size)await Commit(p);
-            }catch{Finish(p,"传输中断，未保存");throw;}
-            finally{CryptographicOperations.ZeroMemory(scratch.Plain.AsSpan(0,size));}
-            await c.Response.Body.WriteAsync(Seal(new{done=p.Done},"ok/"+session+"/"+index));
-        }finally{writing.Release();}
+                await turn.WaitAsync(stop.Token);
+                await writing.WaitAsync(stop.Token);
+                try{
+                    if(Current!=p || state.Next!=index)throw new OperationCanceledException();
+                    try{await SaveBlock(p,state,slot.Plain.AsMemory(0,size));}
+                    catch{Finish(p,"传输中断");throw;}
+                    done=p.Done;
+                    completed=p.Completed;
+                }finally{writing.Release();}
+            }finally{CryptographicOperations.ZeroMemory(slot.Plain.AsSpan(0,size));}
+        }finally{Volatile.Write(ref slot.Busy,false);}
+        await c.Response.Body.WriteAsync(Seal(new{done,completed},"ok/"+session+"/"+index));
     }
     async Task Shortcut(HttpContext c){
         var r=c.Request;

@@ -80,6 +80,7 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 <progress id="meter" max="100" value="0" hidden aria-label="发送进度"></progress>
 <button id="files" class="primary" hidden><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg>选择并发送</button>
 <input type="file" hidden id="picker" multiple>
+<button id="faster" class="alt" hidden>等我连接热点</button>
 <button id="cancel" hidden class="alt">取消传输</button>
 <button id="retry" class="primary" hidden>重新连接</button>
 <dialog id="devices-panel" aria-labelledby="devices-heading">
@@ -98,17 +99,20 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 <script>/*CIPHER*/
 /*TRANSFER*/</script>
 <script>/*QR_READER*/</script>
+<script>/*ROUTES*/</script>
 <script>
 const $=id=>document.getElementById(id), say=s=>$('status').textContent=s;
 const [scanned,...rest]=location.hash.slice(1).split('&'), params=new URLSearchParams(rest.join('&'));
-let secret=scanned, transfer, aborter, connected=false;
+let secret=scanned, transfer, routes, aborter, connected=false, connecting=false;
 const panel=$('devices-panel'), tip=$('scan-tip'), selfHost=location.host;
 let current=null, peers=[], pendingPeer;
 const localHost=host=>{
- if(typeof host!=='string'||!/^\d{1,3}(\.\d{1,3}){3}:\d{5}$/.test(host))return false;
+ if(typeof host!=='string')return false;
+ if(/^idrop-[a-f0-9]{6}\.local:49182$/.test(host))return true;
+ if(!/^\d{1,3}(\.\d{1,3}){3}:\d{5}$/.test(host))return false;
  const [ip,port]=host.split(':'),[a,b]=ip.split('.').map(Number);
  if(ip.split('.').some(n=>+n>255||String(+n)!==n))return false;
- if(location.hostname==='127.0.0.1')return ip==='127.0.0.1'&&['49183','49184'].includes(port);
+ if(['127.0.0.1','127.0.0.2'].includes(location.hostname))return ['127.0.0.1','127.0.0.2'].includes(ip)&&['49183','49184'].includes(port);
  return port==='49182'&&(a===10||a===192&&b===168||a===172&&b>=16&&b<=31);
 };
 const validCode=c=>typeof c==='string'&&/^[0-9A-F]{6}$/.test(c);
@@ -184,13 +188,19 @@ function view(uploading=false){
  document.body.classList.toggle('busy',busy)
 }
 async function connect(){
- if(aborter)return;
+ if(aborter||connecting)return;
+ connecting=true;
+ connected=false;
+ view();
  $('retry').disabled=true;$('connection').textContent='正在连接';say('');
  try{
  if(!/^[0-9a-f]{64}$/i.test(secret))throw Error('请用相机扫描电脑上的配对二维码');
  transfer?.dispose();
  transfer=createTransfer(Uint8Array.from(secret.match(/../g),n=>parseInt(n,16)));
- const hello=await transfer.post('/hello',{});
+ routes=createRoutes(transfer,localHost,params.get('code'),direct=>{
+   $('connection').textContent=direct?'热点直连':'已连接';
+ });
+ const hello=await routes.connect();
  if(!validCode(hello.code)||params.get('code')&&params.get('code')!==hello.code)throw Error('电脑的配对信息已变化，请重新扫码');
  current={name:hello.pc,code:hello.code,host:selfHost};
  if(pendingPeer){remember(pendingPeer);pendingPeer=null}
@@ -199,19 +209,30 @@ async function connect(){
  $('code').hidden=false;
  $('switcher').setAttribute('aria-label',hello.pc+'，切换电脑');
  document.title='iDrop · '+hello.pc+' · '+hello.code;
- $('pc').textContent=hello.pc;$('connection').textContent='已连接';$('connection').className='on';connected=true;
+ $('pc').textContent=hello.pc;$('connection').className='on';connected=true;
  $('endpoint').value=hello.shortcut;$('guide').hidden=!hello.shortcut;
  say('')
  }catch(e){connected=false;$('pc').textContent=secret?'连接失败':'扫码配对';$('code').hidden=true;$('connection').textContent='未连接';$('connection').className='';say(e instanceof TypeError?'请确认电脑在线，再扫描新二维码':e.message)}
- $('retry').disabled=false;view()
+ connecting=false;$('retry').disabled=false;view()
 }
+let refreshTimer;
+function refreshRoute(){
+ clearTimeout(refreshTimer);
+ refreshTimer=setTimeout(()=>{
+   if(!document.hidden && secret && !aborter && !connecting && !panel.open)connect()
+ },350)
+}
+window.addEventListener('online',refreshRoute);
+navigator.connection?.addEventListener?.('change',()=>{if(!connected)refreshRoute()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && !connected)refreshRoute()});
 $('files').onclick=()=>$('picker').click();
 $('retry').onclick=connect;
-$('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;try{for(const k of ['idrop.key','luma'])localStorage.removeItem(k)}catch{}location.reload()};
+$('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;try{for(const k of ['idrop.key','luma','idrop.routes'])localStorage.removeItem(k)}catch{}location.reload()};
 $('copy').onclick=async()=>{let f=$('endpoint');f.focus();f.select();f.setSelectionRange(0,f.value.length);try{if(navigator.clipboard)await navigator.clipboard.writeText(f.value);else if(!document.execCommand('copy'))throw Error();$('copy').textContent='已复制'}catch{$('copy').textContent='长按上方地址并复制'}};
 $('picker').onchange=e=>{
  if(aborter||!connected)return;
  const selection=Array.from(e.target.files);e.target.value='';if(!selection.length)return;
+ if(selection.length>1000){say('每批最多 1000 个文件');return}
  if(selection.some(f=>f.size>4294967296)){say('单个文件不能超过 4 GB');return}
  send(selection)
 };
@@ -222,29 +243,57 @@ async function preview(f){
 }
 $('cancel').onclick=()=>aborter?.abort();
 
+// A slow large batch can briefly wait for a manual Wi-Fi change. No
+// redirect: keep the selected File objects and send only one offer.
+async function offerDirect(ssid,signal){
+  if(signal.aborted)return;
+  const button=$('faster');
+  button.hidden=false;
+  button.textContent='等我连接热点';
+  say('即将通过当前网络发送');
+  let waiting=false, proceed=false;
+  button.onclick=()=>{
+    if(waiting){proceed=true;return}
+    waiting=true;
+    button.textContent='继续当前传输';
+    say('在无线局域网中加入 '+ssid+'，然后返回此页');
+  };
+  const start=Date.now();
+  try{
+    while(!proceed && !signal.aborted && Date.now()-start<(waiting?45000:3200)){
+      await new Promise(r=>setTimeout(r,250));
+      if(waiting && !document.hidden && !proceed && await routes.tryDirect(signal))return
+    }
+    if(waiting && !signal.aborted)await routes.connect(true,signal)
+  }finally{button.onclick=null;button.hidden=true}
+}
 async function send(files){
   aborter=new AbortController();
   const {signal}=aborter;
   let count=0, session;
   try{
-    for(const file of files){
-      $('filename').textContent=file.name;
-      $('meter').value=0;
-      view();
-      say('等待电脑接受…');
-      const thumb=await preview(file);
-      const ticket=await transfer.post('/offer',{name:file.name,size:file.size,thumb},signal);
-      session=ticket.session;
-      view(true);
-      say('正在发送…');
-      const label=files.length>1?(count+1)+' / '+files.length+' · ':'正在发送 ';
-      await transfer.upload(file,ticket,signal,percent=>{
-        $('meter').value=percent;
-        say(label+percent+'%')
-      });
-      session=null;
-      count++;
-    }
+    const total=files.reduce((sum,f)=>sum+f.size,0);
+    const multiple=files.length>1;
+    $('filename').textContent=multiple?files.length+' 个文件':files[0].name;
+    $('meter').value=0;
+    view();
+    say('正在准备…');
+    const [thumb,ssid]=await Promise.all([preview(files[0]),routes.choose(total,signal)]);
+    if(ssid)await offerDirect(ssid,signal);
+    say('等待电脑接受…');
+    const manifest=files.map(({name,size})=>({name,size}));
+    const ticket=await transfer.post('/offer',{files:manifest,thumb},signal);
+    session=ticket.session;
+    view(true);
+    say('正在发送…');
+    await transfer.upload(files,ticket,signal,({done,completed})=>{
+      count=completed;
+      const percent=count===files.length?100:Math.min(99,Math.floor(100*(total?done/total:count/files.length)));
+      const label=multiple?Math.min(count+1,files.length)+' / '+files.length+' · ':'正在发送 ';
+      $('meter').value=percent;
+      say(label+percent+'%')
+    });
+    session=null;
     say(count===1?'已送达':'已送达 '+count+' 个文件');
   }catch(e){
     if(session)transfer.post('/cancel',{session}).catch(()=>{});

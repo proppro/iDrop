@@ -1,12 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <TargetFramework>net8.0-windows</TargetFramework>
+    <TargetFramework>net8.0-windows10.0.26100.0</TargetFramework>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
     <UseWPF>true</UseWPF>
     <UseWindowsForms>true</UseWindowsForms>
     <StartupObject>Luma.Entry</StartupObject>
     <AssemblyName>iDrop</AssemblyName>
-    <Version>1.1.2</Version>
+    <Version>1.2.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Nullable>enable</Nullable>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -22,6 +23,7 @@
     <PackageReference Include="QRCoder" Version="1.7.0" />
     <EmbeddedResource Include="phone.html" />
     <EmbeddedResource Include="transfer.js" />
+    <EmbeddedResource Include="routes.js" />
     <EmbeddedResource Include="cipher.js" />
     <EmbeddedResource Include="qr-reader.js" />
   </ItemGroup>

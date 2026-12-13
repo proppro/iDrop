@@ -34,7 +34,7 @@ async function main(){
     const page=await browser.newPage({viewport:{width:390,height:780},isMobile:true,hasTouch:true})
     const errors=[]
     page.on('pageerror',e=>errors.push(e.name))
-    await page.addInitScript(mode=>{
+    await page.addInitScript(({mode,delay})=>{
       // A loopback origin normally exposes subtle even when a LAN HTTP page cannot.
       if(mode!=='native')Object.defineProperty(crypto,'subtle',{value:undefined})
       if(mode==='fallback')Object.defineProperty(window,'Worker',{value:undefined})
@@ -52,6 +52,7 @@ async function main(){
         const response=await original.call(this,route,init)
         if(route==='/offer'){prepared=failed=0;window.stats={start:performance.now(),upload:0,blocks:0}}
         if(route==='/chunk'){
+          if(delay)await new Promise(r=>setTimeout(r,delay))
           stats.upload+=performance.now()-begin
           stats.blocks++
           stats.prepared=prepared
@@ -60,7 +61,7 @@ async function main(){
         }
         return response
       }
-    },mode)
+    },{mode,delay:Number(process.env.IDROP_ACK_MS||0)})
     await page.goto(link)
     await page.locator('#connection.on').waitFor({timeout:8000})
     const networkBytes=()=>page.evaluate(()=>{
@@ -88,7 +89,7 @@ async function main(){
       await page.locator('#files').waitFor({state:'visible',timeout:Math.max(60000,Number(size)*1000)})
       assert.equal(await page.locator('#status').textContent(),'已送达')
       const result=await page.evaluate(()=>window.finish)
-      assert.equal(result.blocks,Math.ceil(Number(size)/2))
+      assert(result.blocks>=Math.ceil(Number(size)/2))
       assert.equal(await hash(output),expected)
       await unlink(output)
       console.log(JSON.stringify({run:i,ms:Math.round(result.ms),fetchMs:Math.round(result.upload),workers:result.prepared,failed:result.failed,

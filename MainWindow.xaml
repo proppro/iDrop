@@ -45,6 +45,7 @@
  <TextBlock x:Name="CodeLabel" FontSize="13" Foreground="#4C5669"/>
  </StackPanel>
  <TextBlock x:Name="Hint" Style="{StaticResource caption}" TextAlignment="Center" Margin="0,1,0,6" Visibility="Collapsed"/>
+ <Button Name="WifiBtn" Content="连接高速热点" Click="ShowWifi" Style="{StaticResource link}" HorizontalAlignment="Center" Visibility="Collapsed"/>
  <Button Name="PauseBtn" Content="恢复接收" Click="Pause" Style="{StaticResource link}" HorizontalAlignment="Center" Visibility="Collapsed"/>
  </StackPanel>
  <StackPanel x:Name="Settings" Visibility="Collapsed" Margin="3,12,3,0">
@@ -60,6 +61,7 @@
  <Expander Name="Advanced" Header="更多选项" Margin="0,5,0,14">
  <StackPanel Margin="2,5,0,0">
  <CheckBox x:Name="StartLogin" Content="登录时启动" Click="LoginClick"/>
+ <CheckBox Name="SmartSwitch" Content="智能高速传输" Click="SmartClick" ToolTip="开启时可通过 Windows 共享电脑的网络连接"/>
  <CheckBox Name="Shortcut" Content="iPhone 快捷指令" Click="ShortcutClick"/>
  <TextBlock Style="{StaticResource caption}" Text="使用明文 HTTP，仅限可信网络。" Margin="0,0,0,7"/>
  <DockPanel>
