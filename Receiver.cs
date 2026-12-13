@@ -1,9 +1,9 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.IO;
 using System.Net;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -21,6 +21,7 @@ namespace Luma;
 public sealed class Receiver(Config config, Action<Parcel> notify) {
     const long Limit=4L*1024*1024*1024;
     const int Block=2*1024*1024;
+    const int Overhead=12+16; // AES-GCM nonce and tag
     WebApplication? server;
     public volatile bool Paused;
     public volatile Parcel? Current;
@@ -30,18 +31,28 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
     public string Link=>Local+"/#"+config.Secret+"&code="+config.Code;
     readonly SemaphoreSlim gate=new(1);
     readonly SemaphoreSlim writing=new(1);
+    // Only the active file holds a strong reference. A weak reference allows
+    // the next file in a batch to reuse the arrays without pinning idle memory.
+    // The writing gate covers read, authentication, disk I/O and plaintext wipe.
+    sealed class ChunkBuffers(int size){
+        public readonly byte[] Encrypted=new byte[size+Overhead+1];
+        public readonly byte[] Plain=new byte[size];
+    }
+    ChunkBuffers? buffers;
+    WeakReference<ChunkBuffers>? previous;
+    ChunkBuffers GetBuffers(int capacity){
+        if(buffers!=null && buffers.Plain.Length>=capacity)return buffers;
+        if(previous!=null && previous.TryGetTarget(out var cached) && cached.Plain.Length>=capacity)
+            return buffers=cached;
+        buffers=new ChunkBuffers(capacity);
+        previous=new WeakReference<ChunkBuffers>(buffers);
+        return buffers;
+    }
     readonly Queue<string> seen=new();
     readonly Dictionary<string,Queue<DateTime>> requests=new();
     string id="";
-    FileStream? file;
+    IncomingFile? file;
     int next;
-    string staging="";
-    static string Resource(string filename){
-        var a=Assembly.GetExecutingAssembly();
-        using var sr=new StreamReader(a.GetManifestResourceStream(a.GetManifestResourceNames().First(x=>x.EndsWith("."+filename)))!);
-        return sr.ReadToEnd();
-    }
-    readonly string html=Resource("phone.html").Replace("/*CIPHER*/",Resource("cipher.js")).Replace("/*QR_READER*/",Resource("qr-reader.js"));
     public async Task Start(){
         var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions{Args=[],ContentRootPath=AppContext.BaseDirectory});
         builder.Logging.ClearProviders();
@@ -63,23 +74,43 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         var s=server;
         if(s!=null){server=null; using var timeout=new CancellationTokenSource(2500);try{await s.StopAsync(timeout.Token);}catch{}await s.DisposeAsync();}
     }
-    static async Task<byte[]> Read(Stream s,int max,CancellationToken ct){
-        using var ms=new MemoryStream();
-        var buf=new byte[65536];
-        int n;
-        while((n=await s.ReadAsync(buf,ct))>0){ if(ms.Length+n>max)throw new BadRequest(); ms.Write(buf,0,n); }
-        return ms.ToArray();
+    // Keep one extra byte for detecting oversized bodies without Content-Length.
+    static async ValueTask<int> ReadBounded(HttpRequest r,Memory<byte> destination,CancellationToken ct){
+        int max=destination.Length-1;
+        if(r.ContentLength is long length){
+            if(length<0 || length>max)throw new BadRequest();
+            await r.Body.ReadExactlyAsync(destination[..(int)length],ct);
+            return (int)length;
+        }
+        int used=0;
+        while(used<=max){
+            int n=await r.Body.ReadAsync(destination[used..],ct);
+            if(n==0)return used;
+            used+=n;
+        }
+        throw new BadRequest();
     }
-    byte[] Open(byte[] b,string context){
-        if(b.Length<28)throw new BadRequest();
-        var data=new byte[b.Length-28];
+    void Open(ReadOnlySpan<byte> b,Span<byte> data,string context){
+        if(b.Length!=data.Length+Overhead)throw new BadRequest();
         using var aes=new AesGcm(config.Key,16);
-        aes.Decrypt(b.AsSpan(0,12),b.AsSpan(12,data.Length),b.AsSpan(b.Length-16),data,Encoding.UTF8.GetBytes(context));
-        return data;
+        aes.Decrypt(b[..12],b[12..^16],b[^16..],data,Encoding.UTF8.GetBytes(context));
+    }
+    async ValueTask<(byte[] Clear,string Nonce)> ReadMessage(HttpRequest r,string route){
+        const int limit=90000;
+        if(r.ContentLength>limit)throw new BadRequest();
+        int capacity=(int)(r.ContentLength??limit)+1;
+        var body=ArrayPool<byte>.Shared.Rent(capacity);
+        try{
+            int n=await ReadBounded(r,body.AsMemory(0,capacity),r.HttpContext.RequestAborted);
+            if(n<Overhead)throw new BadRequest();
+            var clear=new byte[n-Overhead];
+            Open(body.AsSpan(0,n),clear,route);
+            return (clear,Convert.ToHexString(body.AsSpan(0,12)));
+        }finally{ArrayPool<byte>.Shared.Return(body);}
     }
     byte[] Seal(object json,string context){
         var data=JsonSerializer.SerializeToUtf8Bytes(json);
-        var b=new byte[data.Length+28];
+        var b=new byte[data.Length+Overhead];
         RandomNumberGenerator.Fill(b.AsSpan(0,12));
         using var aes=new AesGcm(config.Key,16);
         aes.Encrypt(b.AsSpan(0,12),data,b.AsSpan(12,data.Length),b.AsSpan(b.Length-16),Encoding.UTF8.GetBytes(context));
@@ -106,12 +137,12 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         c.Response.Headers.CacheControl="no-store";
         c.Response.Headers["X-Content-Type-Options"]="nosniff";
         c.Response.Headers["Referrer-Policy"]="no-referrer";
-        c.Response.Headers["Content-Security-Policy"]="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+        c.Response.Headers["Content-Security-Policy"]="default-src 'none'; script-src 'unsafe-inline'; worker-src blob:; style-src 'unsafe-inline'; connect-src 'self'; img-src blob: data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
         try{
             if(r.Host.Value!=$"{c.Connection.LocalIpAddress}:{Config.Port}" || (r.Headers.Origin.Count>0 && r.Headers.Origin!="http://"+r.Host)){
                 await Fail(c,403,"请扫描电脑上的二维码"); return;
             }
-            if(r.Method=="GET" && route=="/"){c.Response.ContentType="text/html; charset=utf-8"; await c.Response.WriteAsync(html);return;}
+            if(r.Method=="GET" && route=="/"){await PhonePage.Send(c);return;}
             if(r.Method!="POST"){await Fail(c,404,"");return;}
             if(Paused){await Fail(c,423,"电脑已暂停接收");return;}
             if(route!="/chunk"&&!Allowed(c)){await Fail(c,429,"请求太多，请稍后重试");return;}
@@ -122,11 +153,9 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
                 await Shortcut(c);return;
             }
             if(route=="/chunk"){await Chunk(c);return;}
-            var encrypted=await Read(r.Body,90000,r.HttpContext.RequestAborted);
-            var clear=Open(encrypted,route);
+            var (clear,nonce)=await ReadMessage(r,route);
             using var json=JsonDocument.Parse(clear);
             var obj=json.RootElement;
-            var nonce=Convert.ToHexString(encrypted.AsSpan(0,12));
             lock(seen){if(seen.Contains(nonce))throw new BadRequest();seen.Enqueue(nonce);if(seen.Count>1024)seen.Dequeue();}
             var aad="reply/"+nonce;
             switch(route){
@@ -161,10 +190,7 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
             var ok=await p.Decision.Task.WaitAsync(p.Cancel.Token);
             if(!ok){Finish(p,"已拒绝",false);await Fail(c,409,"电脑已拒绝");return false;}
             p.Cancel.Token.ThrowIfCancellationRequested();
-            var folder=Directory.CreateDirectory(config.Folder).FullName;
-            if(new DriveInfo(Path.GetPathRoot(folder)!).AvailableFreeSpace<Math.Max(p.Size,0)+33554432)throw new IOException();
-            staging=Path.Combine(folder,".idrop-"+Guid.NewGuid().ToString("N")+".partial");
-            file=new FileStream(staging,FileMode.CreateNew,FileAccess.Write,FileShare.None,65536,FileOptions.Asynchronous|FileOptions.SequentialScan);
+            file=new IncomingFile(config.Folder,p.Size);
             next=0;
             id=Convert.ToHexString(RandomNumberGenerator.GetBytes(16));
             p.Watch.Start();
@@ -185,8 +211,8 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         p.Finished=true; p.Error=error;
         p.Cancel.CancelAfter(Timeout.Infinite);
         p.Watch.Stop();
-        try{file?.Dispose();}catch{}file=null;
-        if(staging!=""){try{File.Delete(staging);}catch{}staging="";}
+        file?.Dispose();file=null;
+        buffers=null;
         id=""; Current=null;
         gate.Release();
         if(show)notify(p);
@@ -198,35 +224,34 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
         if(p.Watch.ElapsedMilliseconds-p.Reported>=90){p.Reported=p.Watch.ElapsedMilliseconds;notify(p);}
     }
     async Task Commit(Parcel p){
-        await file!.FlushAsync(p.Cancel.Token);
-        file.Dispose();file=null;
-        if(OperatingSystem.IsWindows()){
-            try{File.WriteAllText(staging+":Zone.Identifier","[ZoneTransfer]\r\nZoneId=3\r\n",Encoding.ASCII);}catch(IOException){}
-        }
-        var dir=Path.GetDirectoryName(staging)!;
-        for(int n=0;n<1000;n++){
-            p.Cancel.Token.ThrowIfCancellationRequested();
-            var name=n==0?p.Name:$"{Path.GetFileNameWithoutExtension(p.Name)} ({n}){Path.GetExtension(p.Name)}";
-            var target=Path.Combine(dir,name);
-            try{File.Move(staging,target,false);}
-            catch(IOException) when(File.Exists(target)||Directory.Exists(target)){continue;}
-            staging="";p.Saved=target;p.Name=name;
-            Finish(p);return;
-        }
-        throw new IOException();
+        p.Saved=await file!.Commit(p.Name,p.Cancel.Token);
+        p.Name=Path.GetFileName(p.Saved);
+        Finish(p);
     }
     async Task Chunk(HttpContext c){
         var session=c.Request.Headers["X-Transfer"].ToString();
         if(session=="" || session!=id || !int.TryParse(c.Request.Headers["X-Index"],out int index)){await Fail(c,410,"传输已取消或过期");return;}
-        var block=Open(await Read(c.Request.Body,Block+28,c.RequestAborted),"chunk/"+session+"/"+index);
-        await writing.WaitAsync();
+        await writing.WaitAsync(c.RequestAborted);
         try{
             if(Current is not {Web:true} p || session!=id || index!=next){await Fail(c,409,"请重新发送");return;}
-            if(block.Length!=Math.Min(Block,p.Size-p.Done)){Finish(p,"长度不匹配");throw new BadRequest();}
+            int expected=(int)Math.Min(Block,p.Size-p.Done);
+            // Authenticate a malformed length before ending the transfer. An
+            // untrusted Content-Length must neither cancel it nor grow it past Block.
+            long length=c.Request.ContentLength??(Block+Overhead);
+            if(length>Block+Overhead || length<Overhead)throw new BadRequest();
+            int capacity=Math.Max(expected,(int)length-Overhead);
+            var scratch=GetBuffers(capacity);
+            using var stop=CancellationTokenSource.CreateLinkedTokenSource(c.RequestAborted,p.Cancel.Token);
+            int n=await ReadBounded(c.Request,scratch.Encrypted,stop.Token);
+            if(n<Overhead)throw new BadRequest();
+            int size=n-Overhead;
+            Open(scratch.Encrypted.AsSpan(0,n),scratch.Plain.AsSpan(0,size),"chunk/"+session+"/"+index);
             try{
-                await Write(p,block);next++;
+                if(size!=expected){Finish(p,"长度不匹配");throw new BadRequest();}
+                await Write(p,scratch.Plain.AsMemory(0,size));next++;
                 if(p.Done==p.Size)await Commit(p);
             }catch{Finish(p,"传输中断，未保存");throw;}
+            finally{CryptographicOperations.ZeroMemory(scratch.Plain.AsSpan(0,size));}
             await c.Response.Body.WriteAsync(Seal(new{done=p.Done},"ok/"+session+"/"+index));
         }finally{writing.Release();}
     }
@@ -254,8 +279,11 @@ public sealed class Receiver(Config config, Action<Parcel> notify) {
             var p=new Parcel{Sender="iPhone 快捷指令",Name=Config.SafeName(name),Size=len};
             if(!await Begin(c,p))return;
             try{
-                var buf=new byte[131072];int n;
-                while((n=await data.ReadAsync(buf,p.Cancel.Token))>0)await Write(p,buf.AsMemory(0,n));
+                var buf=ArrayPool<byte>.Shared.Rent(131072);
+                try{
+                    int n;
+                    while((n=await data.ReadAsync(buf,p.Cancel.Token))>0)await Write(p,buf.AsMemory(0,n));
+                }finally{ArrayPool<byte>.Shared.Return(buf,clearArray:true);}
                 if(p.Size>=0 && p.Size!=p.Done)throw new BadRequest();
                 await Commit(p);total++;
             }catch{Finish(p,"传输未完成");throw;}

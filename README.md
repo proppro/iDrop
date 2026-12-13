@@ -2,7 +2,7 @@
 
 在 iPhone 上向 Windows 11 发送照片、视频和文稿。程序使用现有网络，不接管无线网卡。
 
-**[下载 iDrop v1.1.1 免安装包（Windows x64）](https://github.com/proppro/iDrop/releases/tag/v1.1.1)** · 完整解压后运行 `Program\iDrop.exe`。iPhone 使用相机和 Safari 即可。
+**[下载 iDrop v1.1.2 免安装包（Windows x64）](https://github.com/proppro/iDrop/releases/tag/v1.1.2)** · 完整解压后运行 `Program\iDrop.exe`。iPhone 使用相机和 Safari 即可。
 
 > iDrop 通过局域网传输，iPhone 和电脑要能互相访问。文件不经公网中继。iDrop 不会出现在苹果原生「隔空投送」列表里。相关研究见 [PLAN-A.md](PLAN-A.md)。
 
@@ -43,7 +43,7 @@
   <img src="docs/screenshots/switch.png" width="25%" alt="手机切换电脑面板，当前选中书房电脑，也可切换到工作电脑">
 </p>
 
-1. 把 iDrop-1.1.1-win-x64.zip 完整解压到另一台 64 位 Windows 电脑，打开 Program 文件夹里的 iDrop.exe。不要复制现有电脑的用户配置或二维码。首次启动会独立生成配对信息。
+1. 把 iDrop-1.1.2-win-x64.zip 完整解压到另一台 64 位 Windows 电脑，打开 Program 文件夹里的 iDrop.exe。不要复制现有电脑的用户配置或二维码。首次启动会独立生成配对信息。
 2. 在每台电脑右上角设置「电脑名称」，比如「书房电脑」和「工作电脑」。点「完成」。这个名称只影响 iDrop，不改 Windows 电脑名。页面上也会显示 6 位设备码，重置配对时更新。
 3. 先用 iPhone 相机扫第一台电脑，在 Safari 里点「电脑名称 → 扫码添加电脑」，拍下第二台电脑的二维码并核对设备码。也可以粘贴第二台电脑的完整配对链接。手机本地解析二维码。每台电脑只使用自己的配对密钥。
 4. 再次点电脑名称，可以在这两台电脑间来回选择。请先选目标，再选文件。换地址、重置配对或删除浏览器数据后请重新添加。如果一台离线，直接扫另一台即可。用系统相机分别打开两个地址时，两页不会自动共享浏览记录。
@@ -86,6 +86,17 @@ dotnet publish iDrop.csproj -c Release -o .\Program
 
 网页依赖已随源码提供。cipher.js 使用 @noble/ciphers 1.3.0 的 AES-GCM 实现，构建入口和锁文件在 crypto 目录。二维码由 QRCoder 1.7.0 在本地生成，手机本地识别使用 jsQR 1.4.0。没有远程统计。
 
+### 精简包
+
+完整免安装版默认自带运行库。若接收电脑已装好 x64 版 .NET 8 桌面运行时和 ASP.NET Core 8 运行时，可在构建电脑上使用 PowerShell 7 生成精简包。功能相同，精简包不会重复携带运行库。请解压到单独目录，避免与完整免安装版混用。
+
+```powershell
+dotnet --list-runtimes
+.\tools\pack-compact.ps1 -Output .\artifacts
+```
+
+运行列表需包含 Microsoft.NETCore.App、Microsoft.WindowsDesktop.App 和 Microsoft.AspNetCore.App 的 8.0.x 版本。若不确定目标电脑的环境，请选完整免安装版。
+
 ### 本机传输测试
 
 使用 Node.js 22 或更高版本。测试实例只监听 `127.0.0.1:49183`，测试数据写入单独的 qa 子目录。正式版不启用该模式。
@@ -96,3 +107,33 @@ Start-Process .\artifacts\debug\iDrop.exe -ArgumentList '--qa','--auto'
 # 等待测试窗口显示二维码后运行
 node verify.mjs .\artifacts\debug\qa
 ```
+
+### 比较接收端内存分配
+
+先退出调试实例。运行以下命令时，普通版 iDrop 可继续运行。第二个参数为 2 MiB 分块的数量。
+
+```powershell
+node tools/bench.mjs . 64
+```
+
+测试会在临时目录编译指定源码中的接收端，通过本机回环地址接收 128 MiB 加密文件，逐次核对 SHA-256。首次传输单独记录，随后三次取中位数。可将第一个参数换成旧版源码目录，以同一脚本对比。使用非默认 SDK 时将环境变量 `IDROP_DOTNET` 设为 dotnet.exe 的完整路径，`IDROP_TEMP` 可指定已存在的临时目录。
+
+`allocated` 表示接收进程在一次传输中累计分配的托管字节数，包含请求处理和文件写入，不包含桌面界面与独立发送进程。该指标不能用于推断峰值内存或 Wi-Fi 传输速度。
+
+### 浏览器传输测速
+
+使用上面的调试实例，另需 Edge 和 Node.js 可加载的 `playwright-core`。测试只连接本机回环地址。不要与内存测试同时运行。
+
+```powershell
+node tools/browser-bench.cjs .\artifacts\debug\qa lan 64 3
+```
+
+`lan` 模拟没有 Web Crypto 加密接口的局域网页面，`native` 使用浏览器可用的原生接口，`fallback` 同时禁用原生接口和后台线程。最后两项参数分别为文件大小（MiB）和预热后的测试次数。
+
+每次从收到接收确认开始计时，到手机网页显示送达为止。计时包括读取、加密、传输和落盘确认。另行核对 SHA-256。浏览器导航的 `transfer` 字段是浏览器估算的传输字节数，缓存命中后可能只计响应头。
+
+### 传输代码
+
+- `phone.html` 负责配对、选择电脑和界面状态。`transfer.js` 负责加密、按序上传和核对回执。最多提前准备四个分块，实际上传保持原顺序。
+- `PhonePage.cs` 只对通用静态页面启用压缩及缓存复验。配对信息和传输响应不缓存。
+- `Receiver.cs` 负责协议、接收确认和取消。`IncomingFile.cs` 管理临时文件、重名处理和最终保存。

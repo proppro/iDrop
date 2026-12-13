@@ -95,12 +95,13 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 <button id="forget">忘记当前电脑</button>
 </dialog>
 </main>
-<script>/*CIPHER*/</script>
+<script>/*CIPHER*/
+/*TRANSFER*/</script>
 <script>/*QR_READER*/</script>
 <script>
-const $=id=>document.getElementById(id), say=s=>$('status').textContent=s, bytes=new TextEncoder(), decode=new TextDecoder();
+const $=id=>document.getElementById(id), say=s=>$('status').textContent=s;
 const [scanned,...rest]=location.hash.slice(1).split('&'), params=new URLSearchParams(rest.join('&'));
-let secret=scanned, key, selection=[], busy=false, aborter, session='', stopped=false, connected=false;
+let secret=scanned, transfer, aborter, connected=false;
 const panel=$('devices-panel'), tip=$('scan-tip'), selfHost=location.host;
 let current=null, peers=[], pendingPeer;
 const localHost=host=>{
@@ -123,7 +124,7 @@ try{
 try{pendingPeer=JSON.parse(params.get('from')||'null')}catch{}
 history.replaceState(null,'',location.pathname);
 function changeComputer(target,credential=''){
- if(!current||!connected||busy||selection.length||!localHost(target.host)||!validCode(target.code))return;
+ if(!current||!connected||aborter||!localHost(target.host)||!validCode(target.code))return;
  // The previous computer's key never goes to the next origin.
  const args=new URLSearchParams({code:target.code,from:JSON.stringify(current)});
  location.assign('http://'+target.host+'/#'+credential+'&'+args)
@@ -173,32 +174,23 @@ $('scan-input').onchange=async e=>{
  }catch{tip.textContent='没有识别到二维码，请靠近一点重新拍摄，或粘贴配对链接。'}finally{URL.revokeObjectURL(url)}
 };
 window.addEventListener('pageshow',e=>{if(e.persisted){panel.close();connect()}});
-function hex(a){return Array.from(a,n=>n.toString(16).padStart(2,'0')).join('').toUpperCase()}
-function lock(data,context){
- const iv=crypto.getRandomValues(new Uint8Array(12)),sealed=gcm(key,iv,bytes.encode(context)).encrypt(data),body=new Uint8Array(12+sealed.length);
- body.set(iv);body.set(sealed,12);return body
-}
-function unlock(data,context){return JSON.parse(decode.decode(gcm(key,data.slice(0,12),bytes.encode(context)).decrypt(data.slice(12))))}
-async function post(route,fields,signal){
- let b=lock(bytes.encode(JSON.stringify(fields)),route),r=await fetch(route,{method:'POST',body:b,signal,cache:'no-store'});
- if(!r.ok)throw Error((await r.text()).slice(0,90)||'连接失败');
- return unlock(new Uint8Array(await r.arrayBuffer()),'reply/'+hex(b.slice(0,12)))
-}
-function view(){
+function view(uploading=false){
+ const busy=!!aborter;
  $('switcher').disabled=!connected||busy;
  $('files').hidden=!connected||busy;
  $('cancel').hidden=$('filename').hidden=!busy;
- $('meter').hidden=!busy||!session;
+ $('meter').hidden=!uploading;
  $('retry').hidden=connected||!secret;
  document.body.classList.toggle('busy',busy)
 }
 async function connect(){
- if(busy)return;
+ if(aborter)return;
  $('retry').disabled=true;$('connection').textContent='正在连接';say('');
  try{
  if(!/^[0-9a-f]{64}$/i.test(secret))throw Error('请用相机扫描电脑上的配对二维码');
- key=Uint8Array.from(secret.match(/../g),n=>parseInt(n,16));
- const hello=await post('/hello',{});
+ transfer?.dispose();
+ transfer=createTransfer(Uint8Array.from(secret.match(/../g),n=>parseInt(n,16)));
+ const hello=await transfer.post('/hello',{});
  if(!validCode(hello.code)||params.get('code')&&params.get('code')!==hello.code)throw Error('电脑的配对信息已变化，请重新扫码');
  current={name:hello.pc,code:hello.code,host:selfHost};
  if(pendingPeer){remember(pendingPeer);pendingPeer=null}
@@ -218,42 +210,53 @@ $('retry').onclick=connect;
 $('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;try{for(const k of ['idrop.key','luma'])localStorage.removeItem(k)}catch{}location.reload()};
 $('copy').onclick=async()=>{let f=$('endpoint');f.focus();f.select();f.setSelectionRange(0,f.value.length);try{if(navigator.clipboard)await navigator.clipboard.writeText(f.value);else if(!document.execCommand('copy'))throw Error();$('copy').textContent='已复制'}catch{$('copy').textContent='长按上方地址并复制'}};
 $('picker').onchange=e=>{
- if(busy||!connected)return;
- selection=Array.from(e.target.files);e.target.value='';if(!selection.length)return;
- if(selection.some(f=>f.size>4294967296)){selection=[];say('单个文件不能超过 4 GB');return}
- send()
+ if(aborter||!connected)return;
+ const selection=Array.from(e.target.files);e.target.value='';if(!selection.length)return;
+ if(selection.some(f=>f.size>4294967296)){say('单个文件不能超过 4 GB');return}
+ send(selection)
 };
 async function preview(f){
  if(!f.type.startsWith('image/')||f.size>16000000)return '';
  let url=URL.createObjectURL(f);
  try{let im=new Image();im.src=url;await im.decode();let s=Math.min(im.width,im.height);let c=document.createElement('canvas');c.width=c.height=144;c.getContext('2d').drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,144,144);return c.toDataURL('image/jpeg',.78).split(',')[1]}catch{return ''}finally{URL.revokeObjectURL(url)}
 }
-$('cancel').onclick=()=>{
- if(!busy)return;
- stopped=true;aborter.abort();if(session)post('/cancel',{session}).catch(()=>{})
-};
-async function send(){
- if(busy||!selection.length)return;
- busy=true;stopped=false;aborter=new AbortController();let count=0;view();
- try{
- for(const f of selection){
- session='';$('meter').value=0;view();
- $('filename').textContent=f.name;say('等待电脑接受…');
- const thumb=await preview(f);
- const ticket=await post('/offer',{name:f.name,size:f.size,thumb},aborter.signal);session=ticket.session;view();say('正在发送…');
- const block=2097152;
- for(let i=0;i===0||i*block<f.size;i++){
- let data=new Uint8Array(await f.slice(i*block,(i+1)*block).arrayBuffer());
- let r=await fetch('/chunk',{method:'POST',signal:aborter.signal,headers:{'X-Transfer':session,'X-Index':String(i)},body:lock(data,'chunk/'+session+'/'+i)});
- if(!r.ok)throw Error((await r.text()).slice(0,90)||'传输中断');
- let ack=unlock(new Uint8Array(await r.arrayBuffer()),'ok/'+session+'/'+i);
- let n=f.size?Math.round(100*ack.done/f.size):100;$('meter').value=n;say((selection.length>1?(count+1)+' / '+selection.length+' · ':'正在发送 ')+n+'%')
- }
- session='';count++
- }
- say(count===1?'已送达':'已送达 '+count+' 个文件');selection=[]
- }catch(e){if(session)post('/cancel',{session}).catch(()=>{});say((count?'已送达 '+count+' 个。':'')+(stopped?'已取消':e instanceof TypeError?'网络中断，请确认电脑在线后重试':e.message));selection=[]}
- finally{busy=false;session='';$('filename').textContent='';view()}
+$('cancel').onclick=()=>aborter?.abort();
+
+async function send(files){
+  aborter=new AbortController();
+  const {signal}=aborter;
+  let count=0, session;
+  try{
+    for(const file of files){
+      $('filename').textContent=file.name;
+      $('meter').value=0;
+      view();
+      say('等待电脑接受…');
+      const thumb=await preview(file);
+      const ticket=await transfer.post('/offer',{name:file.name,size:file.size,thumb},signal);
+      session=ticket.session;
+      view(true);
+      say('正在发送…');
+      const label=files.length>1?(count+1)+' / '+files.length+' · ':'正在发送 ';
+      await transfer.upload(file,ticket,signal,percent=>{
+        $('meter').value=percent;
+        say(label+percent+'%')
+      });
+      session=null;
+      count++;
+    }
+    say(count===1?'已送达':'已送达 '+count+' 个文件');
+  }catch(e){
+    if(session)transfer.post('/cancel',{session}).catch(()=>{});
+    const reason=signal.aborted?'已取消':e instanceof TypeError?'网络中断，请确认电脑在线后重试':e.message;
+    say((count?'已送达 '+count+' 个。':'')+reason);
+  }finally{
+    aborter.abort();
+    transfer.dispose();
+    aborter=null;
+    $('filename').textContent='';
+    view();
+  }
 }
 connect()
 </script>
