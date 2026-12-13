@@ -99,11 +99,22 @@ dialog .row{justify-content:space-between;margin-bottom:10px}
 <script>/*CIPHER*/
 /*TRANSFER*/</script>
 <script>/*QR_READER*/</script>
-<script>/*ROUTES*/</script>
+<script>/*ROUTES*/
+/*RTC*/
+/*PAIR*/</script>
 <script>
 const $=id=>document.getElementById(id), say=s=>$('status').textContent=s;
+const pairPage=location.pathname==='/pair',remotePage=pairPage||location.pathname==='/send';
 const [scanned,...rest]=location.hash.slice(1).split('&'), params=new URLSearchParams(rest.join('&'));
 let secret=scanned, transfer, routes, aborter, connected=false, connecting=false;
+let pairId='',pairTimer,pairDelay=1000;
+if(pairPage){
+ const id=new URLSearchParams(location.hash.slice(1)).get('d')
+ const saved=savedComputers()
+ const entry=id?saved.find(p=>p.id===id):!scanned?saved[0]:null
+ if(id||!scanned)secret=entry?.secret||''
+ if(entry){pairId=entry.id;params.set('code',entry.code)}
+}
 const panel=$('devices-panel'), tip=$('scan-tip'), selfHost=location.host;
 let current=null, peers=[], pendingPeer;
 const localHost=host=>{
@@ -121,13 +132,24 @@ function remember(item){
  peers=[{name:item.name.slice(0,32),code:item.code,host:item.host},...peers.filter(p=>p.host!==item.host&&p.code!==item.code)].slice(0,12);
  try{localStorage.setItem('idrop.peers',JSON.stringify(peers))}catch{}
 }
-try{
+if(!pairPage)try{
  if(!secret)secret=localStorage.getItem('idrop.key')||localStorage.getItem('luma')||'';
  const saved=JSON.parse(localStorage.getItem('idrop.peers')||'[]');if(Array.isArray(saved))saved.reverse().forEach(remember);
 }catch{}
 try{pendingPeer=JSON.parse(params.get('from')||'null')}catch{}
-history.replaceState(null,'',location.pathname);
+history.replaceState(null,'',location.pathname+(pairId?'#d='+pairId:''));
+function reconnectPair(){
+ clearTimeout(pairTimer)
+ if(!pairPage||document.hidden||!secret||aborter)return
+ pairTimer=setTimeout(()=>{if(!aborter&&!connecting&&!document.hidden)connect()},pairDelay)
+ pairDelay=Math.min(30000,pairDelay*2)
+}
 function changeComputer(target,credential=''){
+ if(pairPage && !aborter && target.id){
+  location.replace('/pair#d='+target.id)
+  location.reload()
+  return
+ }
  if(!current||!connected||aborter||!localHost(target.host)||!validCode(target.code))return;
  // The previous computer's key never goes to the next origin.
  const args=new URLSearchParams({code:target.code,from:JSON.stringify(current)});
@@ -135,7 +157,8 @@ function changeComputer(target,credential=''){
 }
 function renderMenu(){
  $('devices').replaceChildren();
- for(const item of [current,...peers]){
+ if(pairPage)peers=savedComputers().filter(p=>p.id!==pairId)
+ for(const item of [current,...peers].filter(Boolean)){
   let row=document.createElement('div'),choose=document.createElement('button'),minor=document.createElement('small');
   row.className='record';choose.textContent=item.name||'另一台电脑';
   minor.textContent='设备码 '+item.code;choose.append(minor);row.append(choose);
@@ -143,11 +166,16 @@ function renderMenu(){
   else{
    choose.onclick=()=>changeComputer(item);
    let remove=document.createElement('button');remove.textContent='移除';remove.onclick=()=>{
+    if(pairPage){storeComputers(savedComputers().filter(p=>p.id!==item.id));renderMenu();return}
     peers=peers.filter(p=>p!==item);try{localStorage.setItem('idrop.peers',JSON.stringify(peers))}catch{}renderMenu()
    };row.append(remove)
   }
   $('devices').append(row)
  }
+}
+if(remotePage){
+  for(const id of ['scan','pair-entry','guide'])$(id).hidden=true;
+  $('devices-heading').textContent='已配对电脑';
 }
 $('switcher').onclick=()=>{renderMenu();panel.showModal()};
 $('close-panel').onclick=()=>panel.close();
@@ -180,7 +208,7 @@ $('scan-input').onchange=async e=>{
 window.addEventListener('pageshow',e=>{if(e.persisted){panel.close();connect()}});
 function view(uploading=false){
  const busy=!!aborter;
- $('switcher').disabled=!connected||busy;
+ $('switcher').disabled=busy||(!connected&&(!pairPage||!savedComputers().length));
  $('files').hidden=!connected||busy;
  $('cancel').hidden=$('filename').hidden=!busy;
  $('meter').hidden=!uploading;
@@ -189,30 +217,46 @@ function view(uploading=false){
 }
 async function connect(){
  if(aborter||connecting)return;
- connecting=true;
+ clearTimeout(pairTimer);connecting=true;
  connected=false;
  view();
  $('retry').disabled=true;$('connection').textContent='正在连接';say('');
  try{
  if(!/^[0-9a-f]{64}$/i.test(secret))throw Error('请用相机扫描电脑上的配对二维码');
  transfer?.dispose();
- transfer=createTransfer(Uint8Array.from(secret.match(/../g),n=>parseInt(n,16)));
- routes=createRoutes(transfer,localHost,params.get('code'),direct=>{
+ routes?.dispose?.();
+ const key=Uint8Array.from(secret.match(/../g),n=>parseInt(n,16));
+ if(pairPage){
+   const pair=await pairedRoute(key,params.get('code'),()=>{
+     if(aborter)return
+     connected=false;view();$('connection').textContent='正在重连';reconnectPair()
+   })
+   transfer=pair.transfer;routes=pair.routes;pairId=pair.id
+   $('connection').textContent='点对点直连'
+   pairDelay=1000
+ }else{
+ transfer=createTransfer(remotePage?await remoteTrafficKey(key):key);
+ routes=remotePage?createRemoteRoutes(transfer,params.get('code'),text=>$('connection').textContent=text):createRoutes(transfer,localHost,params.get('code'),direct=>{
    $('connection').textContent=direct?'热点直连':'已连接';
  });
+ }
  const hello=await routes.connect();
  if(!validCode(hello.code)||params.get('code')&&params.get('code')!==hello.code)throw Error('电脑的配对信息已变化，请重新扫码');
  current={name:hello.pc,code:hello.code,host:selfHost};
  if(pendingPeer){remember(pendingPeer);pendingPeer=null}
- try{localStorage.setItem('idrop.key',secret);localStorage.removeItem('luma')}catch{}
+ let stored=true
+ if(pairPage){
+   stored=storeComputers([{name:hello.pc,code:hello.code,secret,id:pairId},...savedComputers().filter(p=>p.id!==pairId)].slice(0,24))
+   history.replaceState(null,'','/pair#d='+pairId)
+ }else try{localStorage.setItem('idrop.key',secret);localStorage.removeItem('luma')}catch{}
  $('code').textContent='设备码 '+hello.code;
  $('code').hidden=false;
  $('switcher').setAttribute('aria-label',hello.pc+'，切换电脑');
  document.title='iDrop · '+hello.pc+' · '+hello.code;
  $('pc').textContent=hello.pc;$('connection').className='on';connected=true;
  $('endpoint').value=hello.shortcut;$('guide').hidden=!hello.shortcut;
- say('')
- }catch(e){connected=false;$('pc').textContent=secret?'连接失败':'扫码配对';$('code').hidden=true;$('connection').textContent='未连接';$('connection').className='';say(e instanceof TypeError?'请确认电脑在线，再扫描新二维码':e.message)}
+ say(stored?'':'浏览器未保存配对，下次需重新扫码')
+ }catch(e){reconnectPair();connected=false;$('pc').textContent=secret?'连接失败':'扫码配对';$('code').hidden=true;$('connection').textContent='未连接';$('connection').className='';say(e instanceof TypeError?'请确认电脑在线后重新连接':e.message)}
  connecting=false;$('retry').disabled=false;view()
 }
 let refreshTimer;
@@ -223,11 +267,11 @@ function refreshRoute(){
  },350)
 }
 window.addEventListener('online',refreshRoute);
-navigator.connection?.addEventListener?.('change',()=>{if(!connected)refreshRoute()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden && !connected)refreshRoute()});
+navigator.connection?.addEventListener?.('change',()=>{if(pairPage||!connected)refreshRoute()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden && (!connected||pairPage&&!routes?.alive()))refreshRoute()});
 $('files').onclick=()=>$('picker').click();
 $('retry').onclick=connect;
-$('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;try{for(const k of ['idrop.key','luma','idrop.routes'])localStorage.removeItem(k)}catch{}location.reload()};
+$('forget').onclick=()=>{if(!confirm('忘记这台电脑？下次需重新扫码。'))return;if(pairPage){storeComputers(savedComputers().filter(p=>p.id!==pairId));location.reload();return}try{for(const k of ['idrop.key','luma','idrop.routes'])localStorage.removeItem(k)}catch{}location.reload()};
 $('copy').onclick=async()=>{let f=$('endpoint');f.focus();f.select();f.setSelectionRange(0,f.value.length);try{if(navigator.clipboard)await navigator.clipboard.writeText(f.value);else if(!document.execCommand('copy'))throw Error();$('copy').textContent='已复制'}catch{$('copy').textContent='长按上方地址并复制'}};
 $('picker').onchange=e=>{
  if(aborter||!connected)return;
@@ -236,10 +280,10 @@ $('picker').onchange=e=>{
  if(selection.some(f=>f.size>4294967296)){say('单个文件不能超过 4 GB');return}
  send(selection)
 };
-async function preview(f){
+async function preview(f,compact=false){
  if(!f.type.startsWith('image/')||f.size>16000000)return '';
- let url=URL.createObjectURL(f);
- try{let im=new Image();im.src=url;await im.decode();let s=Math.min(im.width,im.height);let c=document.createElement('canvas');c.width=c.height=144;c.getContext('2d').drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,144,144);return c.toDataURL('image/jpeg',.78).split(',')[1]}catch{return ''}finally{URL.revokeObjectURL(url)}
+ let url=URL.createObjectURL(f),deadline=performance.now()+120;
+ try{let im=new Image();im.src=url;await im.decode();if(compact && performance.now()>deadline)return '';let s=Math.min(im.width,im.height);let c=document.createElement('canvas');const edge=compact?64:144;c.width=c.height=edge;c.getContext('2d').drawImage(im,(im.width-s)/2,(im.height-s)/2,s,s,0,0,edge,edge);return c.toDataURL('image/jpeg',compact ? .55 : .78).split(',')[1]}catch{return ''}finally{URL.revokeObjectURL(url)}
 }
 $('cancel').onclick=()=>aborter?.abort();
 
@@ -278,11 +322,28 @@ async function send(files){
     $('meter').value=0;
     view();
     say('正在准备…');
-    const [thumb,ssid]=await Promise.all([preview(files[0]),routes.choose(total,signal)]);
+    // The optional thumbnail must never block approval on a slow Photos export.
+    const image=pairPage?Promise.race([preview(files[0],true),new Promise(r=>setTimeout(()=>r(''),120))]):preview(files[0]);
+    const [thumb,ssid]=await Promise.all([image,remotePage?undefined:routes.choose(total,signal)]);
     if(ssid)await offerDirect(ssid,signal);
+    if(signal.aborted)throw new DOMException('Cancelled','AbortError');
     say('等待电脑接受…');
     const manifest=files.map(({name,size})=>({name,size}));
-    const ticket=await transfer.post('/offer',{files:manifest,thumb},signal);
+    let ticket;
+    if(remotePage){
+      try{ticket=await routes.offer(manifest,thumb,signal)}
+      catch(error){
+        // Only an explicit authentication rejection can precede re-pairing.
+        if(pairPage||error.status!==403||signal.aborted)throw error;
+        routes.dispose();transfer.dispose();
+        const raw=Uint8Array.from(secret.match(/../g),n=>parseInt(n,16));
+        transfer=createTransfer(await remoteTrafficKey(raw));
+        routes=createRemoteRoutes(transfer,current.code,text=>$('connection').textContent=text);
+        await routes.connect();
+        ticket=await routes.offer(manifest,thumb,signal);
+      }
+      routes.start();
+    }else ticket=await transfer.post('/offer',{files:manifest,thumb},signal);
     session=ticket.session;
     view(true);
     say('正在发送…');
@@ -301,8 +362,10 @@ async function send(files){
     say((count?'已送达 '+count+' 个。':'')+reason);
   }finally{
     aborter.abort();
+    routes.finish?.();
     transfer.dispose();
     aborter=null;
+    if(pairPage&&!routes.alive()){connected=false;reconnectPair()}
     $('filename').textContent='';
     view();
   }

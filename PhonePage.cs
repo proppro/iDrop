@@ -22,6 +22,8 @@ internal static class PhonePage {
         Resource("phone.html")
             .Replace("/*CIPHER*/", Resource("cipher.js"))
             .Replace("/*ROUTES*/", Resource("routes.js"))
+            .Replace("/*RTC*/", Resource("rtc.js"))
+            .Replace("/*PAIR*/", Resource("pair.js"))
             .Replace("/*TRANSFER*/", Resource("transfer.js"))
             .Replace("/*QR_READER*/", Resource("qr-reader.js"))));
     private static readonly Lazy<Representation> Compressed = new(() => {
@@ -31,7 +33,7 @@ internal static class PhonePage {
         return new Representation(output.ToArray());
     });
 
-    private static string Resource(string name) {
+    internal static string Resource(string name) {
         var assembly = typeof(PhonePage).Assembly;
         var resource = assembly.GetManifestResourceNames().Single(n => n.EndsWith("." + name, StringComparison.Ordinal));
         using var reader = new StreamReader(assembly.GetManifestResourceStream(resource)!);

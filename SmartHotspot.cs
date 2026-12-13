@@ -40,6 +40,12 @@ internal sealed class SmartHotspot(Config config) {
             if(profile==null){Problem="等待电脑恢复联网";return;}
             var manager=NetworkOperatorTetheringManager.CreateFromConnectionProfile(profile);
             if(manager.TetheringOperationalState!=TetheringOperationalState.Off){
+                if(manager.TetheringOperationalState==TetheringOperationalState.On){
+                    var current=manager.GetCurrentAccessPointConfiguration();
+                    if(current.Ssid==config.Ssid && current.Passphrase==config.WifiPassword){
+                        owned=manager;ssid=config.Ssid;offline=default;return;
+                    }
+                }
                 Problem="正在使用已有的 Windows 热点";return;
             }
             if(!manager.GetCurrentAccessPointConfiguration().IsBandSupported(TetheringWiFiBand.FiveGigahertz)){

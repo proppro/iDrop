@@ -22,7 +22,8 @@ $null = [IO.Directory]::CreateDirectory($licenses)
 try {
     & $Dotnet publish $csproj -c Release -r win-x64 --no-self-contained -o $program
     if ($LASTEXITCODE) { throw 'Publish failed' }
-    $expected = 'iDrop.dll','iDrop.exe','iDrop.deps.json','iDrop.runtimeconfig.json','QRCoder.dll','Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll'
+    $expected = 'pair-origin.txt','iDrop.dll','iDrop.exe','iDrop.deps.json','iDrop.runtimeconfig.json','QRCoder.dll','Microsoft.Windows.SDK.NET.dll','WinRT.Runtime.dll','WebView2Loader.dll'
+    foreach ($part in 'Core','WinForms','Wpf'){foreach($ext in 'dll','xml'){$expected+="Microsoft.Web.WebView2.$part.$ext"}}
     if (Compare-Object $expected (Get-ChildItem -LiteralPath $program -Force).Name) {
         throw 'Check compact build contents before packaging'
     }
@@ -36,6 +37,11 @@ try {
     foreach ($file in 'LICENSE.txt','ThirdPartyNotices.txt') {
         Copy-Item -LiteralPath (Join-Path (Split-Path $sdk) $file) -Destination $licenses
     }
+    $wv=([xml](Get-Content $csproj -Raw)).Project.ItemGroup.PackageReference | Where-Object Include -eq 'Microsoft.Web.WebView2'
+    $cache=if($env:NUGET_PACKAGES){$env:NUGET_PACKAGES}else{Join-Path $HOME '.nuget\packages'}
+    foreach($doc in 'LICENSE.txt','NOTICE.txt'){
+        Copy-Item -LiteralPath "$cache\microsoft.web.webview2\$($wv.Version)\$doc" -Destination "$licenses\WebView2-$doc"
+    }
     $guide = @"
 iDrop v$version 精简包 · Windows x64
 
@@ -43,7 +49,7 @@ iDrop v$version 精简包 · Windows x64
 若电脑没有这两项运行库，请使用自带运行库的完整免安装包。
 请解压到独立文件夹，不要覆盖完整免安装版。
 
-完整解压后运行 Program\iDrop.exe，手机和电脑连接可互访的可信局域网。
+完整解压后运行 Program\iDrop.exe，跨网配对支持蜂窝网络，局域网模式可从托盘菜单切换。
 用 iPhone 相机扫描电脑上的二维码，核对电脑名称和设备码，点「选择并发送」。
 在电脑上确认接收。需要切换目标时，点手机页面里的电脑名称。
 请勿转发二维码或配对链接。快捷指令使用明文 HTTP，仅在可信网络开启。

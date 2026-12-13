@@ -28,6 +28,19 @@ public sealed class Config
     public bool Shortcut {get;set;} = false;
     public bool Smart {get;set;}
     public string Network {get;set;} = "";
+    public string RemoteId {get;set;} = "";
+    byte[]? remoteSecret;
+    internal byte[] RemoteSecret {
+        get{
+            if(remoteSecret!=null)return remoteSecret;
+            if(RemoteId!="")
+                return remoteSecret=ProtectedData.Unprotect(Convert.FromBase64String(RemoteId),null,DataProtectionScope.CurrentUser);
+            remoteSecret=RandomNumberGenerator.GetBytes(32);
+            RemoteId=Convert.ToBase64String(ProtectedData.Protect(remoteSecret,null,DataProtectionScope.CurrentUser));
+            Save();
+            return remoteSecret;
+        }
+    }
     public string LocalName=>"idrop-"+Code.ToLowerInvariant()+".local";
     public string Ssid=>"iDrop-5G-"+Code;
     // The network secret is independent of the browser pairing key.
@@ -51,7 +64,7 @@ public sealed class Config
     [System.Text.Json.Serialization.JsonIgnore] public string Secret => Convert.ToHexString(Key).ToLowerInvariant();
     [System.Text.Json.Serialization.JsonIgnore] public string Ticket => Convert.ToHexString(HMACSHA256.HashData(Key,"shortcut"u8.ToArray()))[..44].ToLowerInvariant();
     public void Reset(){
-        Network="";
+        Network="";RemoteId="";remoteSecret=null;
         Key=RandomNumberGenerator.GetBytes(32);
         Id=Convert.ToBase64String(ProtectedData.Protect(Key,null,DataProtectionScope.CurrentUser));
         Save();
@@ -113,7 +126,7 @@ public sealed class Config
 public sealed class Parcel {
     public string Name="",Type="",Sender="",Saved="",Error="";
     public long Size,Done;
-    public int Completed, Window=1;
+    public int Completed, Window=1, BlockSize=2097152;
     public string Folder="";
     public record Entry(string Name,long Size);
     public Entry[] Files=[];
@@ -129,6 +142,7 @@ public sealed class Parcel {
         return $"{files.Length} 个文件";
     }
     public byte[]? Image;
+    internal string Proof="",Route="";
     public bool Web;
     public readonly TaskCompletionSource<bool> Decision=new(TaskCreationOptions.RunContinuationsAsynchronously);
     public readonly System.Threading.CancellationTokenSource Cancel=new();

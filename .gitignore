@@ -16,3 +16,9 @@ qa-peer/
 Received/
 preferences.json*
 local-test-link
+remote-test-link
+remote-origin.txt
+
+pairing/dist/
+pairing/.wrangler/
+pair-origin.txt

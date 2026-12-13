@@ -45,7 +45,10 @@ public partial class MainWindow:Window {
     readonly Config config;
     readonly Receiver service;
     readonly SmartHotspot smart;
-    bool showingWifi;
+    readonly RemoteAccess remote;
+    readonly Forms.ToolStripMenuItem remoteItem,stopTrial;
+    bool showingWifi,showingRemote;
+    string PairingLink=>showingRemote && remote.Available?remote.Link:service.Link;
     string currentQr="";
     Forms.ToolStripMenuItem ipItem=null!;
     readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(5)};
@@ -62,6 +65,8 @@ public partial class MainWindow:Window {
         if(!Config.Testing && args.Contains("--enable-smart")){config.Smart=true;config.Save();}
         smart=new SmartHotspot(config);
         service=new Receiver(config,p=>Dispatcher.BeginInvoke(()=>ShowParcel(p)));
+        remote=new RemoteAccess(config,service,this);
+        service.Remote=remote;
         service.Paired=()=>Dispatcher.BeginInvoke(async ()=>{
             last=DateTime.Now;
             if(!showingWifi)Refresh();
@@ -76,15 +81,30 @@ public partial class MainWindow:Window {
         FolderName.Text=config.Folder;
         var menu=new Forms.ContextMenuStrip();
         menu.Items.Add("打开 iDrop",null,(_,_)=>Reveal());
+        remoteItem=(Forms.ToolStripMenuItem)menu.Items.Add("跨网配对",null,(_,_)=>{
+            showingRemote=!showingRemote;showingWifi=false;
+            Reveal();SetView(false);Refresh(true);
+        });
+        stopTrial=(Forms.ToolStripMenuItem)menu.Items.Add("临时跨网配对",null,async (_,_)=>{
+            if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
+            if(trialRetry!=null){trialRetry.Cancel();return;}
+            if(remote.Temporary)remote.EndTrial();
+            else if(MessageBox.Show("将使用 Cloudflare 创建两小时的公网入口。文件传输前会加密，流量可能经过中转。请勿分享配对码。","开启临时跨网配对？",MessageBoxButton.OKCancel,MessageBoxImage.Question)==MessageBoxResult.OK){
+                await BeginTrial();
+                if(!exiting){Reveal();SetView(false);}
+            }
+            Refresh(true);
+        });
+        remoteItem.Visible=stopTrial.Visible=false;
         ipItem=(Forms.ToolStripMenuItem)menu.Items.Add("用 IP 地址配对",null,(_,_)=>{
-            showingWifi=false;
+            showingRemote=showingWifi=false;
             service.UseIp=!service.UseIp;
             service.UseHotspot=false;
             Refresh(true);Reveal();SetView(false);
         });
         ipItem.Visible=false;
         hotspotItem=(Forms.ToolStripMenuItem)menu.Items.Add("热点配对",null,(_,_)=>{
-            showingWifi=false;service.UseIp=false;
+            showingRemote=showingWifi=false;service.UseIp=false;
             service.UseHotspot=!service.UseHotspot;
             Refresh(true);Reveal();SetView(false);
         });
@@ -103,6 +123,7 @@ public partial class MainWindow:Window {
             if(!flags.Contains("--tray"))Reveal();
             await Listen();
             if(Config.Testing) File.WriteAllText(Path.Combine(Config.Root,"local-test-link"),service.Link);
+            if(!Config.Peer||Config.Testing&&flags.Contains("--pair-local"))_=PrepareRemote();
             _=PrepareHotspot();
             timer.Tick+=async (_,_)=>{
                 if(exiting||restarting)return;
@@ -114,6 +135,59 @@ public partial class MainWindow:Window {
             if(flags.Contains("--demo"))Demo(this,new RoutedEventArgs());
             if(Config.Testing && flags.Contains("--capture"))await CaptureAll();
         });
+    }
+    async Task PrepareRemote(){
+        try{
+            await remote.Start();
+            if(Config.Testing)File.WriteAllText(Path.Combine(Config.Root,"remote-test-link"),remote.Link);
+            if(!Config.Testing && !remote.Shared && flags.Contains("--quick")){
+                var value=flags.FirstOrDefault(s=>s.StartsWith("--until="));
+                if(value==null)await BeginTrial();
+                else if(long.TryParse(value[8..],out var deadline) && deadline>DateTimeOffset.UtcNow.ToUnixTimeSeconds())
+                    await BeginTrial(DateTimeOffset.FromUnixTimeSeconds(deadline));
+            }
+            showingRemote=remote.Available;
+            Refresh(true);
+            if(!Config.Testing && flags.Contains("--relay-check"))_=remote.CheckRelay();
+        }catch(Exception e){
+            Directory.CreateDirectory(Config.Root);
+            File.WriteAllText(Path.Combine(Config.Root,"remote-error.log"),DateTime.Now+" "+e.GetType().Name+" "+remote.Diagnostic);
+            Refresh(true);
+        }
+    }
+    bool startingTrial;
+    CancellationTokenSource? trialRetry;
+    DateTime retryAt;
+    async Task BeginTrial(DateTimeOffset? until=null){
+        if(startingTrial)return;
+        startingTrial=true;
+        until??=DateTimeOffset.UtcNow.AddHours(2);
+        try{
+            for(int attempt=0;!exiting && !service.Paused && DateTimeOffset.UtcNow<until.Value;attempt++){
+                try{
+                    Refresh();
+                    await remote.StartTrial(()=>Refresh(true),until);
+                    showingRemote=remote.Available;
+                    showingWifi=false;
+                    return;
+                }catch(Exception e){
+                    File.WriteAllText(Path.Combine(Config.Root,"remote-error.log"),DateTime.Now+" "+e.GetType().Name+" "+remote.Diagnostic);
+                    if(exiting)return;
+                    bool limited=remote.Diagnostic.Contains("429")||remote.Diagnostic.Contains("too many requests",StringComparison.OrdinalIgnoreCase);
+                    var delay=TimeSpan.FromMinutes(attempt==0?2:5);
+                    if(!limited || attempt>=2 || DateTimeOffset.UtcNow+delay>=until.Value){
+                        if(!flags.Contains("--quick") && !limited)MessageBox.Show("临时入口启动失败，请检查 cloudflared 和网络连接。","iDrop");
+                        return;
+                    }
+                    using var retry=trialRetry=new CancellationTokenSource();
+                    retryAt=DateTime.Now+delay;
+                    Refresh();
+                    try{await Task.Delay(delay,retry.Token);}
+                    catch(OperationCanceledException){return;}
+                    finally{trialRetry=null;}
+                }
+            }
+        }finally{startingTrial=false;if(!exiting)Refresh(true);}
     }
     async Task Listen(){
         restarting=true;
@@ -154,10 +228,17 @@ public partial class MainWindow:Window {
         SmartSwitch.IsEnabled=!smart.Busy;
         hotspotItem.Visible=online&&service.Hotspot!=null&&service.Address!=null;
         hotspotItem.Checked=service.UseHotspot;
-        bool ok=online&&(service.Address!=null||service.Hotspot!=null||Config.Testing)&&!service.Paused;
-        string next=showingWifi?"wifi":service.Link;
+        if(!remote.Available)showingRemote=false;
+        bool ok=online&&(showingRemote||service.Address!=null||service.Hotspot!=null||Config.Testing)&&!service.Paused;
+        remoteItem.Visible=remote.Available;
+        remoteItem.Checked=showingRemote;
+        remoteItem.Text=showingRemote?"返回局域网配对":"跨网配对";
+        stopTrial.Visible=!Config.Testing && remote.Running && (remote.Temporary||!remote.Available);
+        stopTrial.Enabled=!startingTrial||trialRetry!=null;
+        stopTrial.Text=trialRetry!=null?"取消跨网重试":startingTrial?"正在连接…":remote.Temporary?"关闭临时跨网入口":"临时跨网配对";
+        string next=showingWifi?"wifi":PairingLink;
         if(ok&&(update||QR.Source==null||currentQr!=next)){
-            string payload=showingWifi?$"WIFI:T:WPA;S:{config.Ssid};P:{config.WifiPassword};;":service.Link;
+            string payload=showingWifi?$"WIFI:T:WPA;S:{config.Ssid};P:{config.WifiPassword};;":PairingLink;
             using var data=QRCodeGenerator.GenerateQrCode(payload,QRCodeGenerator.ECCLevel.M);
             using var code=new PngByteQRCode(data);
             QR.Source=ImageOf(code.GetGraphic(6));
@@ -168,10 +249,14 @@ public partial class MainWindow:Window {
         WifiBtn.Content=showingWifi?"返回配对码":active?"连接高速热点":smart.Busy?"正在准备热点…":"开启高速热点";
         WifiBtn.IsEnabled=!smart.Busy;
         var paired=(DateTime.Now-last).TotalSeconds<60;
-        State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":showingWifi?config.Ssid:service.UseHotspot?"热点配对":paired?"手机已配对":"准备接收";
+        State.Text=!online?"未能启动，正在重试":service.Paused?"已暂停接收":!ok?"等待局域网连接":showingWifi?config.Ssid:showingRemote?(remote.Temporary?"跨网配对 · 临时":"跨网配对"):service.UseHotspot?"热点配对":paired?"手机已配对":"准备接收";
         Light.Fill=new SolidColorBrush(ok?Color.FromRgb(30,174,89):Color.FromRgb(222,144,40));
         tray.Text="iDrop · "+config.DisplayName+" · "+State.Text;
         Hint.Text=!online?"请检查端口 "+Config.Port+" 是否被占用。":!service.Paused&&!ok?"请连接 Wi-Fi 或有线网络。":config.Smart&&!active?smart.Problem:"";
+        if(showingRemote && !showingWifi && !service.Paused && remote.Shared)Hint.Text=remote.PairOnline?"":"正在重新连接配对服务…";
+        else if(trialRetry!=null)Hint.Text=$"跨网服务限流，{retryAt:HH:mm:ss} 重试。当前为局域网配对码。";
+        else if(startingTrial)Hint.Text="正在验证临时跨网入口…";
+        else if(remote.Diagnostic!="" && remote.Diagnostic!="ready" && !remote.Temporary)Hint.Text="跨网入口不可用，当前显示局域网配对码";
         Hint.Visibility=Hint.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
         CodeLabel.Visibility=CodeDivider.Visibility=ok&&!showingWifi?Visibility.Visible:Visibility.Collapsed;
         AddressBtn.IsEnabled=ok;
@@ -183,9 +268,9 @@ public partial class MainWindow:Window {
     public void Reveal(){Show();WindowState=WindowState.Normal;Activate();_=PrepareHotspot();}
     async Task Exit(){
         if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
-        exiting=true;timer.Stop();service.Paused=true;tray.Visible=false;
+        exiting=true;trialRetry?.Cancel();timer.Stop();service.Paused=true;tray.Visible=false;
         while(smart.Busy)await Task.Delay(100);
-        await smart.Stop();await service.Stop();Application.Current.Shutdown();
+        await remote.Stop();await smart.Stop();await service.Stop();Application.Current.Shutdown();
     }
     void MoveWindow(object s,MouseButtonEventArgs e){if(e.ChangedButton==MouseButton.Left&&e.LeftButton==MouseButtonState.Pressed)DragMove();}
     void MinMe(object s,RoutedEventArgs e)=>WindowState=WindowState.Minimized;
@@ -221,12 +306,12 @@ public partial class MainWindow:Window {
         GearIcon.Text=on?"\uE711":"\uE713";
     }
     async void CopyLink(object s,RoutedEventArgs e){
-        try{Clipboard.SetText(service.Link);AddressText.Text="已复制";await Task.Delay(1500);AddressText.Text="复制配对链接";}
+        try{Clipboard.SetText(PairingLink);AddressText.Text="已复制";await Task.Delay(1500);AddressText.Text="复制配对链接";}
         catch{MessageBox.Show("剪贴板正被占用，请稍后再试。");}
     }
     void Pause(object s,RoutedEventArgs e){
         if(service.Current!=null){MessageBox.Show("请先完成或取消当前传输。","iDrop");return;}
-        service.Paused=!service.Paused;last=default;Refresh(true);
+        service.Paused=!service.Paused;if(service.Paused)trialRetry?.Cancel();last=default;Refresh(true);
         if(!service.Paused)_=PrepareHotspot();
     }
     void LoginClick(object s,RoutedEventArgs e){try{Config.Startup=StartLogin.IsChecked==true;}catch{StartLogin.IsChecked=Config.Startup;MessageBox.Show("无法修改启动项。");}}
@@ -237,7 +322,7 @@ public partial class MainWindow:Window {
         if(MessageBox.Show("所有手机需重新扫码，旧快捷指令地址也会失效。","重置配对？",MessageBoxButton.OKCancel,MessageBoxImage.Question)!=MessageBoxResult.OK)return;
         await smart.Stop();
         if(smart.Active)return;
-        config.Reset();showingWifi=false;service.UpdateName();last=default;SetView(false);Refresh(true);
+        remote.Reset();config.Reset();remote.StartPairing();showingWifi=false;service.UpdateName();last=default;SetView(false);Refresh(true);
         await PrepareHotspot(true);
     }
     void Choose(object s,RoutedEventArgs e){
@@ -359,9 +444,10 @@ public partial class Notice:Window {
             Accept.Content="显示文件";Accept.Visibility=ok&&!demo?Visibility.Visible:Visibility.Collapsed;
             if(!scheduled){scheduled=true;_ = CloseLater();}
         }else if(p.Decision.Task.IsCompleted){
+            if(p.Proof!="" && p.Route!="")TitleText.Text="iPhone · "+p.Route;
             Progress.Visibility=Visibility.Visible;
             Progress.IsIndeterminate=p.Size<0;
-            Progress.Value=p.Size>0?Math.Clamp(p.Done*100.0/p.Size,0,p.Multiple?99:100):
+            Progress.Value=p.Size>0?Math.Clamp(p.Done*100.0/p.Size,0,p.Web?99:100):
                 p.Multiple?100.0*p.Completed/p.Files.Length:0;
             Description.Text=p.Multiple?$"正在接收 {Math.Min(p.Completed+1,p.Files.Length)} / {p.Files.Length}  ·  {(int)Progress.Value}%":"正在接收"+p.Kind+"  ·  "+(p.Size<0?Config.Size(p.Done):((int)Progress.Value)+"%");
             Time.Text=p.Done>0?Config.Size((long)(p.Done/Math.Max(.15,p.Watch.Elapsed.TotalSeconds)))+"/s":"";
